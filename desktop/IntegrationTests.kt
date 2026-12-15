@@ -233,6 +233,7 @@ fun integrationTests(folder:File,verify:(String,Boolean)->Unit){
     val count=sim.writes
     click(1207.0,239.0)
     verify("lamp card is read only",host.message.contains("Только просмотр") && host.options.size==1 && sim.writes==count)
+    verify("API with no scene metadata",host.message.contains("Режимы от Яндекса · не переданы"))
     click(1207.0,378.0)
     verify("motion time shown",host.message.contains("Последнее замеченное движение") && host.options.size==1)
     panel.select(Mode.DEVICES)
@@ -291,6 +292,14 @@ fun integrationTests(folder:File,verify:(String,Boolean)->Unit){
     verify("group white",group.ids.all{offline.data[it]?.tone?.kelvin==4500})
     practice.inputValue="#EE20AC";practice.choices.add(5);offline.groupCard(group)
     verify("group colour",group.ids.all{offline.data[it]?.tone?.rgb==0xEE20AC})
+    offline.detail(group.ids.first())
+    verify("lamp card lists native modes only",practice.message.contains("Режимы от Яндекса · Чтение, Океан, Вечеринка") &&
+        !practice.message.contains("Закатный"))
+    practice.inputValue="100";practice.approve=false;practice.choices.add(2);offline.detail("test-pot")
+    verify("card asks to boil and respects cancellation",practice.confirmation.contains("кипячение до 100 °C") &&
+        offline.data["test-pot"]?.power==false)
+    practice.approve=true;practice.choices.add(2);offline.detail("test-pot")
+    verify("card confirms boil",offline.data["test-pot"]?.heat?.setting==100.0 && offline.data["test-pot"]?.power==true)
     practice.inputValue="80";practice.choices.add(2);offline.detail("test-pot")
     verify("kettle card heating",offline.data["test-pot"]?.power==true && practice.message.contains("41,2 °C") && practice.message.contains("80 °C"))
     practice.inputValue="Тройная";practice.chosenLamps=group.ids.take(3);offline.editGroup(group)

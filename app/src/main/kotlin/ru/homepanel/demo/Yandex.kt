@@ -338,7 +338,11 @@ class Yandex(private val wire:Wire=Tls,private val clock:()->Long=System::curren
             target.checkFor(before,clock())
             if(!stillActive())throw Problem("Нагрев отменён")
             if(before.id !in post(session,listOf(before),target))
-                throw Problem("Чайник не подтвердил установку температуры")
+                throw Problem(if(target.boil)"Чайник не подтвердил запуск кипячения"
+                    else "Чайник не подтвердил установку температуры")
+            // The common read-back checks both power and the actual setpoint.
+            // Never send another command after a boil request.
+            if(target.boil)return
             val checked=detail(session,before)
             val reported=checked.heat?.setting
             if(reported==null || abs(reported-target.heat)>=1e-6 || checked.online!=true){
@@ -346,6 +350,8 @@ class Yandex(private val wire:Wire=Tls,private val clock:()->Long=System::curren
                 throw Problem(actual+" вместо "+decimal(target.heat)+" °C. Включение не отправлено")
             }
             if(checked.power==true)return
+            if(before.power==true)throw Problem("Нагрев остановлен. Повторное включение отменено")
+            target.checkFor(checked,clock())
             if(!stillActive())throw Problem("Включение отменено")
             if(checked.id !in post(session,listOf(checked),Target(on=true)))
                 throw Problem("Температура задана, но включение не подтверждено")

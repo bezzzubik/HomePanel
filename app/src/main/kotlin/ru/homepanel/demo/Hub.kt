@@ -497,6 +497,10 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 else if(d.heatBlocked)append("\nПроверьте уровень воды и блокировку чайника.")
             }
             if(d.kind==Kind.LIGHT){
+                if(d.online==true && d.fresh(now())){
+                    val modes=d.tone.scenes.map(::lightSceneName)
+                    append("\nРежимы от Яндекса · "+if(modes.isEmpty())"не переданы" else modes.joinToString())
+                }
                 if(d.dimmer==null)append("\nЯркость недоступна.")
                 if(d.tone.whites==null && !d.tone.colored)append("\nНастройка цвета не передана устройством.")
             }
@@ -552,7 +556,10 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         if(enabled && group==null && d.kind==Kind.KETTLE && d.canPower && d.power!=null && !d.heatBlocked)d.heat?.let{heat->
             option("Нагреть до…"){
                 level(LevelChoice("Температура воды","°C",heat.levels(),heat.setting)){
-                    apply(Target(heat=it),"Начать нагрев до "+decimal(it)+" °C")
+                    val goal=Target(heat=it)
+                    if(goal.boil && d.power==true)host.notice("Для кипячения сначала выключите нагрев")
+                    else apply(goal,if(goal.boil)"Запустить кипячение до 100 °C кнопкой «Включить»"
+                        else "Начать нагрев до "+decimal(it)+" °C")
                 }
             }
         }
@@ -590,7 +597,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         if(enabled && items.all{it.kind==Kind.LIGHT}){
             val presets=lightPresets(items)
             if(presets.isNotEmpty())option("Пресеты света"){
-                host.menu("Пресеты света",name,presets.map{it.name}){i->
+                host.menu("Пресеты света",name,presets.map{it.name+if(it.native)" · режим лампы" else " · оттенок"}){i->
                     val preset=presets[i]
                     apply(preset.target,"Применить «"+preset.name+"»")
                 }

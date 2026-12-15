@@ -16,6 +16,8 @@ private class DeviceWire:Wire {
     var haveProbe=true
     var ignoreSetting=false
     var autoStart=false
+    var separateBoil=false
+    var stopOnSet=false
     var failId=""
     var excludeId=""
     var allowRandom=true
@@ -62,9 +64,15 @@ private class DeviceWire:Wire {
             if(status=="DONE" && id=="test-pot"){
                 if(instance=="temperature" && !ignoreSetting){
                     target=state.get("value").asDouble
+                    // This provider treats numeric 100 as a 40 °C warm setting.
+                    if(separateBoil && target==100.0){target=40.0;heating=true}
                     if(autoStart)heating=true
+                    if(stopOnSet)heating=false
                 }
-                if(instance=="on")heating=state.get("value").asBoolean
+                if(instance=="on"){
+                    heating=state.get("value").asBoolean
+                    if(separateBoil && heating)target=100.0
+                }
             }
             results.add(JsonParser.parseString("""{"id":"$id","capabilities":[{"type":"$type",
                 "state":{"instance":"$instance","action_result":{"status":"$status"}}}]}"""))
@@ -159,16 +167,43 @@ fun capabilityTests(verify:(String,Boolean)->Unit){
     verify("auto start no duplicate on",transport.heating && transport.posts.size==1)
     transport.heating=false;transport.autoStart=false;transport.posts.clear()
     transport.target=40.0;transport.ignoreSetting=true
-    verify("40 returned for 100 never triggers an extra start",refuse(100.0) && !transport.heating &&
-        transport.states().single().get("value").asInt==100)
+    verify("40 returned for 95 never triggers any start",refuse(95.0) && !transport.heating &&
+        transport.states().single().get("value").asInt==95)
     transport.ignoreSetting=false;transport.posts.clear()
-    api.command(write,get(),Target(heat=100.0))
+    api.command(write,get(),Target(heat=95.0))
     val hottest=transport.states().first()
-    verify("absolute 100 C reaches kettle before power",hottest.get("value").toString()=="100" &&
-        !hottest.get("relative").asBoolean && transport.target==100.0 && transport.heating)
+    verify("absolute 95 C reaches kettle before power",hottest.get("value").toString()=="95" &&
+        !hottest.get("relative").asBoolean && transport.target==95.0 && transport.heating)
     transport.posts.clear()
-    api.command(write,get(),Target(heat=100.0))
-    verify("100 during heating never cycles power",transport.states().single().get("value").asInt==100)
+    transport.stopOnSet=true
+    verify("external stop during a temperature edit never restarts heat",refuse(80.0) && !transport.heating &&
+        transport.states().single().get("instance").asString=="temperature")
+    transport.stopOnSet=false;transport.posts.clear()
+    transport.target=40.0;transport.separateBoil=true
+    val boil=Target(heat=100.0)
+    val idle=get()
+    verify("boil requires write access",runCatching{api.command(read,idle,boil)}.isFailure && transport.posts.isEmpty())
+    transport.blocked=true
+    verify("boil preflight rejects a lock",refuse(100.0) && transport.posts.isEmpty())
+    transport.blocked=false;transport.allowRandom=false
+    verify("boil preflight rejects lost range",refuse(100.0) && transport.posts.isEmpty())
+    transport.allowRandom=true
+    verify("background cancellation prevents boiling",runCatching{api.command(write,idle,boil){false}}.isFailure &&
+        transport.posts.isEmpty())
+    transport.heating=true
+    verify("boil rejected if kettle started after selection",refuse(100.0) && transport.posts.isEmpty())
+    transport.heating=false;transport.failId=pot.id
+    verify("rejected boil has no retry or numeric fallback",refuse(100.0) && transport.posts.size==1 &&
+        transport.states().single().get("instance").asString=="on" && !transport.heating)
+    transport.failId="";transport.posts.clear()
+    api.command(write,idle,boil)
+    val start=transport.states().single()
+    val action=transport.posts.single().single().getAsJsonArray("actions").single().asJsonObject
+    verify("100 C sends only the same action as the power button",action==Target(on=true).action(idle) &&
+        start.get("instance").asString=="on" && start.get("value").asBoolean && !start.has("relative"))
+    verify("boil from 40 C reaches 100 C on separate-mode kettle",transport.heating && transport.target==100.0 && boil.observed(get()))
+    transport.posts.clear()
+    verify("100 during heating never cycles power",refuse(100.0) && transport.posts.isEmpty())
     val pendingHeat=DeviceUpdates{0L}
     pendingHeat.expect(listOf(first),Target(heat=100.0))
     val hot=get()

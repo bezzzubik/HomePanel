@@ -66,8 +66,11 @@ class DeviceUpdates(private val clock:()->Long) {
     }
     // A transient offline or empty reply must not dismantle an open menu.
     // These capabilities are only for drawing. Dispatch still checks live data.
-    fun forMenu(item:Thing):Thing = if(state(item.id)==ChangeState.WAITING)
-        pending[item.id]?.before?:item else item
+    fun forMenu(item:Thing):Thing {
+        // If a kettle started at a different setting, show the live stop button.
+        if(item.kind==Kind.KETTLE && item.online==true && item.power==true)return item
+        return if(state(item.id)==ChangeState.WAITING)pending[item.id]?.before?:item else item
+    }
     fun heatWarning(id:String):String? {
         val expectation=pending[id]?:return null
         val goal=expectation.goals.singleOrNull()?.heat?:return null
