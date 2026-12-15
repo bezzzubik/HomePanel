@@ -1,0 +1,88 @@
+name: HomePanel
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        type: boolean
+        description: Sign and publish the reviewed main commit
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Test and build without credentials
+        run: |
+          $env:JAVA_HOME = $env:JAVA_HOME_17_X64
+          ./Build.ps1 -CI
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unsigned-apk
+          path: build/HomePanel-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main' && github.repository == 'bezzzubik/HomePanel'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    concurrency: homepanel-publish
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unsigned-apk
+          path: build
+      - name: Check that the release advances versionCode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $head = gh api "repos/$env:GITHUB_REPOSITORY/commits/main" --jq .sha
+          if ($LASTEXITCODE -or $head -ne $env:GITHUB_SHA) { throw 'Run this workflow on the current main commit' }
+          $tag = gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty'
+          if ($LASTEXITCODE) { throw 'Cannot list releases' }
+          if ($tag) {
+            if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw 'Unexpected previous tag' }
+            gh release download $tag --pattern update.json --dir $env:RUNNER_TEMP
+            if ($LASTEXITCODE) { throw 'Cannot read previous feed' }
+            $old = Get-Content "$env:RUNNER_TEMP/update.json" -Raw | ConvertFrom-Json
+            $next = Get-Content version.json -Raw | ConvertFrom-Json
+            if ($old.packageName -cne 'ru.homepanel.demo' -or [int]$next.versionCode -le [int]$old.versionCode) { throw 'Check version.json' }
+          }
+      - name: Sign the verified build
+        env:
+          HOMEPANEL_KEYSTORE_B64: ${{ secrets.HOMEPANEL_KEYSTORE_B64 }}
+          HOMEPANEL_STORE_PASS: ${{ secrets.HOMEPANEL_STORE_PASS }}
+          HOMEPANEL_KEY_PASS: ${{ secrets.HOMEPANEL_KEY_PASS }}
+        run: ./ci/Sign.ps1 -JavaHome $env:JAVA_HOME_17_X64
+      - name: Publish APK and update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Content dist/update.json -Raw | ConvertFrom-Json).versionName
+          gh release create "v$v" dist/HomePanel.apk dist/update.json --target $env:GITHUB_SHA --latest --title "HomePanel $v" --generate-notes
+          if ($LASTEXITCODE) { throw 'Release creation failed' }
