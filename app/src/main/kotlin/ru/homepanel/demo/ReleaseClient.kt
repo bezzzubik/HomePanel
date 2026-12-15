@@ -5,6 +5,7 @@ import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.net.ProtocolException
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URI
@@ -159,6 +160,11 @@ class ReleaseClient(
                     is UnknownHostException -> UpdateFailure("Не удалось найти $host (DNS).",true,true)
                     is SocketTimeoutException -> UpdateFailure("Превышено время ожидания ответа от $host.",true,true)
                     is SocketException -> UpdateFailure("Ошибка подключения к $host.",true,true)
+                    // Android may signal an early end to a fixed-length response
+                    // with ProtocolException instead of returning EOF.
+                    is ProtocolException -> if(e.message?.contains("unexpected end of stream",true)==true)
+                        UpdateFailure("Загрузка с $host прервалась раньше времени.",true,true)
+                        else UpdateFailure("Некорректный ответ HTTP от $host.")
                     is EOFException -> UpdateFailure("Загрузка с $host прервалась раньше времени.",true,true)
                     is IOException -> UpdateFailure("Ошибка чтения или записи при загрузке с $host.")
                     else -> UpdateFailure("Некорректные данные обновления от $host.")

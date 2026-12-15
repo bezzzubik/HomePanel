@@ -124,6 +124,13 @@ fun updateTests(folder:File,verify:(String,Boolean)->Unit){
     verify("truncated APK restarts at tag and replaces partial bytes",
         seen[0]==seen[2] && seen[0].toString()==testApk && delays==listOf(1000L) && dest.readText()=="abc")
     dest.delete()
+    client{
+        if(seen.size==1)throw java.net.ProtocolException("unexpected end of stream")
+        Reply(it,body="abc")
+    }.download(release,dest)
+    verify("Android premature response close retries from scratch",
+        seen.size==2 && delays==listOf(1000L) && dest.readText()=="abc")
+    dest.delete()
     val mismatch=failure{client{Reply(it,body="xyz")}.download(release,dest)}
     verify("bad SHA never retries or retains file",!dest.exists() && "SHA-256" in mismatch && seen.size==1)
     val timeout=failure{client{throw SocketTimeoutException()}.download(release,dest)}
