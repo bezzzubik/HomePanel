@@ -89,6 +89,8 @@ class Radial(private val panel:Panel) {
     private val waiting get()=state==ChangeState.WAITING
     private val controllable get()=if(panel.live)state!=ChangeState.LATE &&
         hub?.radialAllowed(activeIds,lightsOnly,display=true)==true else device.online
+    private val canStopKettle get()=!forGroup && selected.kind==Kind.KETTLE && selected.power==true &&
+        selected.canPower && (!panel.live || hub?.radialAllowed(activeIds)==true)
     private val lightDial get()=mode==Page.BRIGHT || mode==Page.WHITE_TEMP || mode==Page.COLOR
     private var lastValue:Target?=null
     var animating=false
@@ -225,8 +227,9 @@ class Radial(private val panel:Panel) {
         if(mode==Page.POWER && forGroup && confirmedSelection!=lamps.map{it.id}){
             switch(Page.ACTIONS);info("Состав изменился");return
         }
-        if(waiting && !lightDial){info("Ждём ответ устройства");return}
-        if(!controllable){info("Обновите данные и проверьте доступ");return}
+        val stop=goal.on==false && canStopKettle
+        if(waiting && !lightDial && !stop){info("Ждём ответ устройства");return}
+        if(!controllable && !stop){info("Обновите данные и проверьте доступ");return}
         if(panel.live){
             if(hub?.radialAllowed(activeIds,lightsOnly,adjust=goal.adjustment)!=true){info("Дождитесь ответа на команду");return}
             hub?.radialSend(activeIds,goal,lightsOnly,dragging && lightDial)
@@ -273,7 +276,7 @@ class Radial(private val panel:Panel) {
         val powerAvailable=if(forGroup)groupPowerAllowed(lamps,!on) else
             d.canPower && d.power!=null && d.kind in listOf(Kind.LIGHT,Kind.KETTLE,Kind.SOCKET) &&
                 !(d.kind==Kind.KETTLE && d.heatBlocked && !on)
-        if(enabled && powerAvailable){
+        if((enabled || canStopKettle) && powerAvailable){
             petals+=Petal("power",if(on)"Выключить" else "Включить","power",if(on)TEAL else MINT,if(on)WHITE else TEAL){power(!on)}
             if(forGroup && lamps.any{it.power==true} && lamps.any{it.power==false} && groupPowerAllowed(lamps,true))
                 petals+=Petal("allOn","Включить все","power"){power(true)}
@@ -302,7 +305,8 @@ class Radial(private val panel:Panel) {
             if(enabled && d.canPower && d.power!=null && !d.heatBlocked)d.heat?.let{heat->
                 petals+=Petal("heat","Нагреть до…","heat",PEACH,COPPER){choose(Page.HEAT,heat.levels(),heat.setting)}
             }
-            petals+=Petal("water",d.data.firstOrNull{it.type=="temperature"}?.value?:"Вода","drop",ICE,BLUE){switch(Page.DETAILS)}
+            val water=d.data.firstOrNull{it.type=="temperature"}?.value
+            petals+=Petal("water",water?.let{"Вода "+it}?:"Вода","drop",ICE,BLUE){switch(Page.DETAILS)}
         }
         if(partial && enabled && petals.size>=2 && panel.live)
             petals+=Petal("update","Обновить","refresh"){hub?.radialRefresh(activeIds,lightsOnly);info("Обновление…")}
@@ -363,7 +367,8 @@ class Radial(private val panel:Panel) {
             val r=(if(pressed?.id==petal.id)23.5 else 27.5)*scale
             if(r<3.0)continue
             circle(pos+Pt(0.0,3.0),r+3,0x180C4735)
-            val busy=!members && waiting && petal.id in listOf("power","allOn","heat","presets")
+            val busy=!members && waiting && petal.id in listOf("power","allOn","heat","presets") &&
+                !(petal.id=="power" && canStopKettle)
             circle(pos,r+3.0,WHITE);circle(pos,r,if(busy)FAINT else petal.fill)
             if(petal.icon=="palette"){
                 for(j in 0..5)circle(pos+dir(j*60.0)*(r*.31),r*.21,hsvToRgb(j*60.0,72.0,89.0)!!)
@@ -448,7 +453,12 @@ class Radial(private val panel:Panel) {
         }
         fitted(label,center-Pt(.0,156.0),190.0,19.0,INK,true,.5)
         if(mode==Page.HEAT)pill("apply","Далее",.0,145.0,158.0){
-            confirm(Target(heat=value),"Нагреть до "+decimal(value)+" °C?","Проверьте уровень воды")
+            // Touch events can run before the next frame paints the new selection.
+            val degrees=options[index]
+            val goal=Target(heat=degrees)
+            if(goal.boil && selected.power==true)info("Сначала выключите нагрев")
+            else confirm(goal,if(goal.boil)"Вскипятить до 100 °C?" else "Нагреть до "+decimal(degrees)+" °C?",
+                if(goal.boil)"Кнопка «Включить» · Проверьте воду" else "Проверьте уровень воды")
         }else lightStatus(.0)
     }
     private fun Paintboard.lightStatus(x:Double){
@@ -528,7 +538,7 @@ class Radial(private val panel:Panel) {
         fitted(message,center+Pt(.0,1.0),332.0,24.0,INK,true,.5)
         fitted(foot,center+Pt(.0,39.0),301.0,16.5,CAPTION,false,.5)
         pill("cancel","Отмена",-70.0,99.0,120.0,false){back()}
-        pill("confirm",if(kettle && target?.on!=false)"Нагреть" else "Да",68.0,99.0,132.0){target?.let{send(it)}}
+        pill("confirm",if(target?.boil==true)"Вскипятить" else if(kettle && target?.on!=false)"Нагреть" else "Да",68.0,99.0,132.0){target?.let{send(it)}}
     }
     fun draw(g:Paintboard){
         if(!open)return

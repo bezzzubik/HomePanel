@@ -81,6 +81,10 @@ fun commonWhites(lamps:List<Thing>):IntRange?{
 data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=null,
                   val kelvin:Int?=null,val heat:Double?=null,val scene:String?=null,
                   val preserveLevel:Boolean=false) {
+    // Keep 100 °C as the expected result, but start a normal boil with just
+    // the power command. A numeric setpoint can select the keep-warm mode.
+    val boil get()=heat==100.0
+    private val powerCommand get()=if(boil)true else on
     fun checkFor(d:Thing,now:Long) {
         if(!d.fresh(now) || d.online!=true)throw Problem("Сначала обновите состояние")
         if(listOf(on,brightness,rgb,kelvin,heat,scene).count{it!=null}!=1)throw Problem("Некорректная команда")
@@ -98,14 +102,15 @@ data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=nul
             throw Problem("Нагрев до этой температуры недоступен")
         if(d.kind==Kind.KETTLE && (heat!=null || on==true) && d.heatBlocked)
             throw Problem("Проверьте уровень воды и блокировку чайника")
+        if(boil && d.power==true)throw Problem("Для кипячения сначала выключите нагрев")
     }
     fun type(d:Thing)=when{
-        on!=null->"devices.capabilities.on_off"
+        powerCommand!=null->"devices.capabilities.on_off"
         rgb!=null || kelvin!=null || scene!=null || brightness!=null && d.dimmer?.hsv!=null->"devices.capabilities.color_setting"
         else->"devices.capabilities.range"
     }
     fun instance(d:Thing)=when{
-        on!=null->"on"
+        powerCommand!=null->"on"
         scene!=null->"scene"
         brightness!=null && d.dimmer?.hsv!=null->"hsv"
         rgb!=null->d.tone.model
@@ -117,7 +122,7 @@ data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=nul
         val state=JsonObject().apply{
             addProperty("instance",instance(d))
             when {
-                on!=null -> addProperty("value",on)
+                powerCommand!=null -> addProperty("value",powerCommand)
                 scene!=null -> addProperty("value",scene)
                 kelvin!=null -> addProperty("value",kelvin)
                 brightness!=null && d.dimmer?.hsv!=null -> {
