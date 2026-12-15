@@ -36,8 +36,14 @@ interface Platform:Actions {
     fun pickLights(name:String,choices:List<LampOption>,done:(String,List<String>)->Unit)
 }
 
-class Hub(private val panel:Panel,private val host:Platform,private val api:Yandex=Yandex()) {
-    private val worker=ScheduledThreadPoolExecutor(1){r->Thread(r,"HomePanel-IO").apply{isDaemon=true}}
+class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex()) {
+    private val traffic=NetworkTraffic()
+    private val api=api.measured(traffic)
+    // Reads can overlap. Only the single writer may issue actions, including
+    // the kettle's ordered preflight and verification sequence.
+    private val worker=ScheduledThreadPoolExecutor(1){r->Thread(r,"HomePanel-Commands").apply{isDaemon=true}}
+    private val readers=ScheduledThreadPoolExecutor(3){r->Thread(r,"HomePanel-Read").apply{isDaemon=true}}
+    private val checking=mutableSetOf<String>()
     private var timer:ScheduledFuture<*>?=null
     @Volatile private var ticket=0L
     @Volatile private var closed=false
@@ -49,7 +55,6 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
     private var current:Home?=null
     private var pending=false
     val updates=DeviceUpdates{panel.clock()}
-    private var blockedUntil=0L
     private var cursor=0
     private var nextInventory=0L
     private var lastPass=0L
@@ -66,14 +71,14 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
     init {panel.cloud=this}
     private fun paint(){if(!closed)host.redraw()}
     private fun cancelWork(){
-        ticket++;timer?.cancel(false);syncing=false;pending=false
+        ticket++;timer?.cancel(false);syncing=false;pending=false;checking.clear()
         resetLights()
     }
-    fun close(){closed=true;cancelWork();updates.clear();worker.shutdownNow();session=null;waiting=null}
+    fun close(){closed=true;cancelWork();updates.clear();worker.shutdownNow();readers.shutdownNow();session=null;waiting=null}
     fun visible(isVisible:Boolean) {
         if(closed)return
         active=isVisible;timer?.cancel(false)
-        if(!active){trackingSlider=false;if(lighting)cancelWork()}
+        if(!active){trackingSlider=false;if(lighting || syncing)cancelWork()}
         if(active && simulation){syncPractice();return}
         if(active && session!=null && !pending && !syncing)schedule(400)
     }
@@ -90,17 +95,18 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         timer=worker.schedule({host.ui{
             if(t==ticket && active && !closed && !pending && !syncing){
                 when{
-                    blockedUntil>now()->schedule(blockedUntil-now()+200)
-                    updates.nextRead()!=null->verifyChange(updates.nextRead()!!)
+                    traffic.cooldown>0->schedule(traffic.cooldown+100)
+                    updates.nextRead()!=null->verifyChanges()
                     current==null || now()>=nextInventory->refresh()
                     else->next()
                 }
             }
         }},delay.coerceAtLeast(150),TimeUnit.MILLISECONDS)
     }
-    private fun <T> task(block:()->T,result:(T)->Unit,fail:(Throwable)->Unit){
+    private fun <T> task(block:()->T,result:(T)->Unit,fail:(Throwable)->Unit,
+                         lane:ScheduledThreadPoolExecutor=worker){
         val t=ticket
-        worker.execute{
+        lane.execute{
             if(closed || ticket!=t)return@execute
             val response=runCatching(block)
             host.ui{if(!closed && ticket==t)response.fold(result,fail)}
@@ -121,14 +127,13 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
             if(onMap){status=msg;paint()}else host.notice(msg)
             return
         }
-        if(e is Problem && e.status==429)blockedUntil=now()+90_000
         status=msg
         if(notify)host.notice(msg)
         paint()
-        if(session!=null)schedule(if(blockedUntil>now())90_000 else 30_000)
+        if(session!=null)schedule(if(traffic.cooldown>0)traffic.cooldown+100 else 30_000)
     }
     private fun logout(notify:Boolean=true) {
-        cancelWork();updates.clear();current=null;data.clear();homes=emptyList();session=null;waiting=null
+        cancelWork();updates.clear();traffic.reset();current=null;data.clear();homes=emptyList();session=null;waiting=null
         if(!simulation)runCatching{host.persist(null)}.onFailure{if(notify)host.notice("Не удалось удалить доступ. Отзовите его в Яндекс ID.")}
         simulation=false;status="Деморежим";panel.display(null);paint()
     }
@@ -155,15 +160,25 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
             return
         }
         val mode=if(writable)"Просмотр и управление" else "Только просмотр"
-        val options=mutableListOf("Обновить список и состояния","Выбрать дом",if(writable)"Войти только для просмотра" else "Разрешить управление","Отключить и вернуться в деморежим")
+        val options=mutableListOf("Обновить список и состояния","Выбрать дом",if(writable)"Войти только для просмотра" else "Разрешить управление","Отключить и вернуться в деморежим","Диагностика сети")
         host.menu("Яндекс · "+title,mode+"\n"+status+"\nОбновление на открытой панели",options){
             when(it){
                 0->refresh(true)
                 1->if(homes.isEmpty())refresh(true) else chooseHome()
                 2->begin(!writable)
                 3->host.confirm("Удалить токен с панели? Расстановка сохранится. Полностью отозвать доступ можно в Яндекс ID."){logout()}
+                4->diagnostics()
             }
         }
+    }
+    private fun diagnostics(){
+        val recent=updates.groupTiming()?.let{"\n"+it}.orEmpty()
+        host.menu("Диагностика сети",traffic.summary()+recent+
+            "\n\nПоказатели хранятся в памяти панели. Счётчики относятся к запросам Яндекса.",
+            listOf("Обновить показатели","Сбросить счётчики")){choice->
+                if(choice==1)traffic.reset()
+                diagnostics()
+            }
     }
     private fun begin(write:Boolean){
         if(pending)return
@@ -188,13 +203,13 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
                     host.notice("Не удалось сохранить доступ. Вход действует до закрытия.")
                 }
                 updates.clear();current=null;data.clear();homes=emptyList();panel.display(null)
-                session=s;blockedUntil=0;refresh(true)
+                session=s;refresh(true)
             },{e->waiting=null;pending=false;status=error(e);host.notice(status);paint();schedule(5000)})
         }
     }
     fun openPractice() {
         if(pending || session!=null || closed)return
-        cancelWork();waiting=null;blockedUntil=0
+        cancelWork();waiting=null
         val h=practiceHouse(now())
         simulation=true;session=Session("",true,0)
         current=h;homes=listOf(h);data.clear();h.devices.forEach{data[it.id]=it}
@@ -217,7 +232,7 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
                 val s=Session(token,index==1,0)
                 cancelWork();pending=true;waiting=null
                 task({api.homes(s)},{list->
-                    pending=false;session=s;blockedUntil=0
+                    pending=false;session=s
                     runCatching{host.persist(s)}.onFailure{host.notice("Вход действует до закрытия")}
                     inventory(list)
                 },{failed(it,true)})
@@ -241,9 +256,9 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         if(simulation){syncPractice();return}
         val s=session?:return
         if(pending || closed)return
-        if(blockedUntil>now()){if(manual)host.notice("Яндекс ограничил частоту. Повторим автоматически.");schedule(blockedUntil-now());return}
+        if(traffic.cooldown>0){if(manual)host.notice("Яндекс ограничил частоту. Повторим автоматически.");schedule(traffic.cooldown+100);return}
         cancelWork();syncing=true;status="Загрузка устройств…";paint()
-        task({api.homes(s)},::inventory,{e->nextInventory=now()+30_000;failed(e,manual)})
+        task({api.homes(s)},::inventory,{e->nextInventory=now()+30_000;failed(e,manual)},readers)
     }
     private fun chooseHome() {
         host.menu("Выберите дом","На плане будет только выбранный дом",homes.map{it.name+"  ·  "+it.devices.size}){i->
@@ -278,46 +293,100 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         if(data.isEmpty()){status="В этом доме нет устройств";schedule(60_000);paint()}
         else {status="Проверка состояний…";paint();next()}
     }
+    // Schedule just the active slots. Refill each slot on its own response.
+    // The generation check in task() drops replies from an earlier edit or home.
+    private fun readBatch(s:Session,items:List<Thing>,reserve:Boolean=false,
+                          done:(List<Thing>)->Unit){
+        require(items.isNotEmpty())
+        if(!active)return
+        val generation=ticket
+        var next=0
+        var running=0
+        var stopped=false
+        var burst=0
+        var window=System.nanoTime()
+        var scheduled=false
+        val ids=items.map{it.id}
+        if(reserve)checking.addAll(ids)
+        syncing=true
+        fun pump(){
+            if(stopped || generation!=ticket || closed || scheduled)return
+            val limit=traffic.readLimit
+            while(next<items.size && running<limit){
+                // Even a very fast server must not turn a large group into
+                // hundreds of requests per second. Allow three starts per 300 ms.
+                if(burst>=limit){
+                    val wait=window+traffic.writeGap*2_000_000L-System.nanoTime()
+                    if(wait>0){
+                        scheduled=true
+                        worker.schedule({host.ui{scheduled=false;pump()}},wait,TimeUnit.NANOSECONDS)
+                        return
+                    }
+                    window=System.nanoTime()
+                    burst=0
+                }
+                val item=items[next++]
+                running++;burst++
+                task({
+                    try{api.detail(s,item)}
+                    catch(e:Exception){
+                        if(e is InterruptedException || e is Problem && e.status in listOf(401,403,429))throw e
+                        item.copy(error=error(e),online=null)
+                    }
+                },{fresh->
+                    if(!stopped){
+                        running--
+                        checking.remove(item.id)
+                        data[item.id]=fresh
+                        updates.observe(fresh)
+                        if(running==0 && next==items.size){
+                            stopped=true;syncing=false
+                            done(ids.map{data.getValue(it)})
+                        }else{
+                            updates.progress(ids)?.let{status=it}
+                            pump()
+                            paint()
+                        }
+                    }
+                },{e->
+                    if(!stopped){
+                        stopped=true;checking.clear()
+                        failed(e,false,true)
+                    }
+                },readers)
+            }
+        }
+        pump()
+    }
     private fun next(){
         val h=current;val s=session
         if(!active || pending || closed || s==null || syncing || simulation)return
         if(h==null || h.devices.isEmpty()){schedule(60_000);return}
         if(cursor>=h.devices.size)cursor=0
-        val id=h.devices[cursor++].id
-        val item=data[id]?:return
-        syncing=true
-        task({api.detail(s,item)},{fresh->
-            data[id]=fresh;updates.observe(fresh);finishPass(h)
-        },{e->
-            data[id]=item.copy(error=error(e),online=null)
-            if(e is Problem && e.status in listOf(401,429,403))failed(e)
-            else if(e is java.io.IOException){data.replaceAll{_,d->d.copy(error=error(e),online=null)};cursor=0;failed(e)}
-            else finishPass(h)
-        })
+        val end=minOf(h.devices.size,cursor+traffic.readLimit)
+        val items=h.devices.subList(cursor,end).map{data.getValue(it.id)}
+        readBatch(s,items){
+            cursor=end
+            finishPass(h)
+        }
     }
-    // Retry reads of changed devices only. Never replay a power or heat request.
-    private fun verifyChange(id:String){
+    // Only read unconfirmed devices. A write is never replayed.
+    private fun verifyChanges(){
         val s=session?:return
-        val item=data[id]
-        if(item==null){updates.forget(listOf(id));schedule(350);return}
-        syncing=true
-        task({api.detail(s,item)},{fresh->
-            syncing=false
-            data[id]=fresh;updates.observe(fresh)
+        val ids=updates.dueIds()
+        updates.forget(ids.filter{it !in data})
+        val items=ids.mapNotNull{data[it]}
+        if(items.isEmpty()){schedule(1200);return}
+        status="Проверяю состояние…";paint()
+        readBatch(s,items){fresh->
+            val late=fresh.firstOrNull{updates.state(it.id)==ChangeState.LATE}
             status=when {
                 updates.nextRead()!=null -> "Проверяю состояние…"
-                updates.state(id)==ChangeState.LATE -> updates.heatWarning(id)?:"Изменение не подтверждено"
+                late!=null -> updates.heatWarning(late.id)?:"Изменение не подтверждено"
                 else -> "Обновлено "+whenText(now()).takeLast(8)
             }
             paint();schedule(if(updates.nextRead()!=null)360 else 1200)
-        },{e->
-            syncing=false
-            if(e is Problem && e.status in listOf(401,403,429))failed(e,false,true)
-            else {
-                updates.observe(item.copy(online=null))
-                status=error(e);paint();schedule(if(updates.nextRead()!=null)450 else 1200)
-            }
-        })
+        }
     }
     private fun finishPass(h:Home) {
         syncing=false
@@ -330,7 +399,7 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
                 else->"Обновлено "+whenText(lastPass).takeLast(8)
             }
             cursor=0;schedule(30_000)
-        }else {status="Обновление · $cursor из "+data.size;schedule(310)}
+        }else {status="Обновление · $cursor из "+data.size;schedule(930)}
         paint()
     }
     private fun memberText(group:LampGroup)=if(group.ids.all{data[it]?.kind==Kind.LIGHT})
@@ -458,7 +527,7 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         option(if(group==null)"Обновить устройство" else "Обновить группу"){
             request(items.map{it.id},group,null)
         }
-        val enabled=s.write && !pending && blockedUntil<=now() && items.all{it.fresh(now()) && it.online==true}
+        val enabled=s.write && !pending && traffic.cooldown==0L && items.all{it.fresh(now()) && it.online==true}
         if(enabled && group==null && d.canPower && d.power!=null && d.kind in listOf(Kind.LIGHT,Kind.SOCKET,Kind.KETTLE)){
             val goal=d.power!=true
             if(!goal || !d.heatBlocked){
@@ -532,19 +601,34 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         if(group==null && ids.size!=1 || group!=null && matchingGroup(ids)!=group)return false
         return ids.all{key->data[key]?.let{it.id==key && it.home==activeHome}==true}
     }
-    // Resolve a lamp-only action from the complete saved group at dispatch time.
-    // The caller cannot supply an arbitrary subset or omit an unavailable bulb.
+    // Resolve the complete saved group first. Only the panel may omit
+    // unreachable lights, never an arbitrary subset provided by a caller.
     private fun selectedItems(ids:List<String>,lightsOnly:Boolean):List<Thing> {
         val members=ids.map{data[it]?:return emptyList()}
         return if(lightsOnly)members.filter{it.kind==Kind.LIGHT} else members
     }
+    // Only lamp sets support partial operation. Power in mixed groups
+    // must still pass canGroupPower() for every member, including sockets.
+    fun availableLamps(items:List<Thing>):List<Thing>{
+        if(items.size<2 || items.any{it.kind!=Kind.LIGHT})return items
+        val time=now()
+        return items.filter{it.online==true && it.error.isEmpty() && (simulation || it.fresh(time)) &&
+            updates.state(it.id)!=ChangeState.LATE}
+    }
+    private fun groupPowerAllowed(items:List<Thing>,on:Boolean)=
+        if(items.size==1)items[0].kind==Kind.LIGHT && items[0].canPower && items[0].power!=null
+        else canGroupPower(items,on)
+    private fun checking(items:List<Thing>)=items.any{it.id in checking && updates.state(it.id)!=ChangeState.LATE}
     fun radialAllowed(ids:List<String>,lightsOnly:Boolean=false,display:Boolean=false):Boolean {
         val s=session?:return false
         val time=now()
-        if(!s.write || (!display && pending && !lighting) || blockedUntil>time || s.expired(time))return false
+        if(!s.write || (!display && pending && !lighting) || traffic.cooldown>0 || s.expired(time))return false
         if(!selectionValid(ids,if(ids.size>1)matchingGroup(ids) else null))return false
-        val items=selectedItems(ids,lightsOnly)
-        return items.isNotEmpty() && items.all{it.online==true && it.error.isEmpty() && (simulation || it.fresh(time))}
+        val all=selectedItems(ids,lightsOnly)
+        if(lightsOnly && all.size<2)return false
+        val items=availableLamps(all)
+        return items.isNotEmpty() && (display || !checking(items)) &&
+            items.all{it.online==true && it.error.isEmpty() && (simulation || it.fresh(time))}
     }
     fun radialSend(ids:List<String>,target:Target,lightsOnly:Boolean=false,drag:Boolean=false){
         val selection=ids.toList()
@@ -606,11 +690,9 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         if(!lighting || posting)return
         lightTimer?.cancel(false);lightTick++
         if(lightQueue.isEmpty()){
-            if(!holding)later(360){
+            if(!holding)later(180){
                 resetLights();pending=false
-                status="Проверяю состояние…";paint()
-                val id=updates.nextRead()
-                if(id!=null && active)verifyChange(id) else schedule(1200)
+                if(updates.nextRead()!=null && active)verifyChanges() else schedule(1200)
             }
             return
         }
@@ -619,11 +701,11 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         val op=lightQueue.removeAt(0)
         val s=session
         if(s==null || !selectionValid(op.ids,op.group) ||
-            selectedItems(op.ids,op.only).map{it.id}!=op.items.map{it.id}){
+            availableLamps(selectedItems(op.ids,op.only)).map{it.id}!=op.items.map{it.id}){
             resetLights();pending=false;status="Состав группы изменился";paint();schedule(400);return
         }
         posting=true
-        nextPost=System.nanoTime()+320_000_000L
+        nextPost=System.nanoTime()+traffic.writeGap*1_000_000L
         task({api.lights(s,op.items,op.goal)},{accepted->
             posting=false
             if(accepted.size!=op.items.size){
@@ -644,19 +726,22 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
             if(onMap){status=message;paint()}else host.notice(message)
         }
         if(!selectionValid(ids,group)){feedback("Выберите устройство или группу заново");return}
-        if((pending && !(lighting && target?.adjustment==true)) || blockedUntil>now()){feedback("Подождите завершения запроса");return}
+        if((pending && !(lighting && target?.adjustment==true)) || traffic.cooldown>0){feedback("Подождите завершения запроса");return}
         if(s.expired(now())){feedback("Войдите в Яндекс заново");return}
         if(simulation)syncPractice()
-        val items=selectedItems(ids,lightsOnly)
-        if(items.isEmpty() || lightsOnly && (group==null || items.size<2)){
+        val all=selectedItems(ids,lightsOnly)
+        if(all.isEmpty() || lightsOnly && (group==null || all.size<2)){
             feedback("Выберите светильники заново");return
         }
+        val items=if(target==null)all else availableLamps(all)
+        if(items.isEmpty()){feedback("Нет доступных ламп. Обновите группу");return}
+        if(target!=null && checking(items)){feedback("Подождите подтверждения");return}
         if(target!=null){
             if(!s.write){feedback("Разрешён только просмотр");return}
             if(group!=null){
                 val ok=when {
                     target.heat!=null -> false
-                    target.on!=null -> canGroupPower(items,target.on==true)
+                    target.on!=null -> groupPowerAllowed(items,target.on==true)
                     else -> items.all{it.kind==Kind.LIGHT}
                 }
                 if(!ok){feedback("Управляйте устройствами по отдельности");return}
@@ -672,34 +757,15 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
             queueLight(ids,group,lightsOnly,items,target,drag)
             return
         }
-        cancelWork();pending=true
+        cancelWork()
         if(target==null)updates.forget(items.map{it.id}) else updates.expect(items,target)
         status=if(target==null)"Проверка…" else "Выполняю команду…";paint()
-        val generation=ticket
-        task({
-            val accepted=when {
-                target==null -> items.map{it.id}.toSet()
-                group!=null && target.on!=null -> api.groupPower(s,items,target)
-                group!=null -> api.lights(s,items,target)
-                else -> {api.command(s,items.first(),target){ticket==generation && !closed && active};ids.toSet()}
-            }
-            val fresh=items.mapIndexed{i,d->
-                if(i>0)Thread.sleep(310)
-                if(generation!=ticket || closed)throw InterruptedException()
-                try{api.detail(s,d)}catch(e:Exception){
-                    if(group==null || e is Problem && e.status in listOf(401,403,429))throw e
-                    d.copy(error=error(e),online=null)
-                }
-            }
-            accepted to fresh
-        },{(accepted,fresh)->
-            pending=false
-            fresh.forEach{data[it.id]=it;updates.observe(it)}
+        fun readBack(accepted:Set<String>)=readBatch(s,items,reserve=true){fresh->
             status="Обновлено "+whenText(now()).takeLast(8)
             if(group!=null && target!=null){
                 val denied=items.filter{it.id !in accepted}
                 val unverified=fresh.filter{it.id in accepted && !target.observed(it)}
-                status="Подтверждено · "+accepted.size+" из "+items.size
+                status="Подтверждено "+(accepted.size-unverified.size)+" из "+all.size
                 if(denied.isNotEmpty() || unverified.isNotEmpty()){
                     if(onMap){
                         val missing=denied+unverified
@@ -723,10 +789,22 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
             }else if(!target.observed(fresh.first()))
                 feedback(if(onMap)"Ожидаем новое состояние" else "Команда принята. Новое состояние ещё не получено.")
             paint();schedule(if(updates.nextRead()!=null)360 else 1200)
+        }
+        if(target==null){readBack(emptySet());return}
+        val generation=ticket
+        pending=true
+        task({
+            when {
+                group!=null && target.on!=null && items.size>1 -> api.groupPower(s,items,target)
+                group!=null -> api.lights(s,items,target)
+                else -> {api.command(s,items.first(),target){ticket==generation && !closed && active};ids.toSet()}
+            }
+        },{accepted->
+            pending=false
+            readBack(accepted)
         },{e->
-            if(target==null)items.forEach{data[it.id]=it.copy(error=error(e),online=null)}
             failed(e,!onMap,onMap)
-            if(target!=null && (e !is Problem || e.status !in listOf(401,403,429)))schedule(400)
+            if(e !is Problem || e.status !in listOf(401,403,429))schedule(400)
         })
     }
 }

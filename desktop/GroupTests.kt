@@ -35,7 +35,7 @@ private class GroupWire:Wire {
             else->{
                 val key=url.substringAfterLast('/')
                 check(key in lamps && body==null)
-                reads++
+                synchronized(this){reads++}
                 val state=lamps.getValue(key)
                 """{"status":"ok","id":"$key","state":"online","capabilities":[
                     {"type":"devices.capabilities.on_off","state":{"instance":"on","value":$state}}]}"""
