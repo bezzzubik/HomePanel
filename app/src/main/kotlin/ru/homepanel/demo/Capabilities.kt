@@ -55,7 +55,7 @@ fun hsvToRgb(h:Double,s:Double,v:Double):Int? {
     fun channel(q:Double)=((q+m)*255).roundToInt().coerceIn(0,255)
     return (channel(r) shl 16) or (channel(g) shl 8) or channel(b)
 }
-data class LevelChoice(val title:String,val unit:String,val steps:List<Double>,val initial:Double?){
+data class LevelChoice(val title:String,val unit:String,val steps:List<Double>,val initial:Double?,val live:Boolean=false){
     init { require(steps.isNotEmpty()) }
     val start get()=steps.indices.minByOrNull{abs(steps[it]-(initial?:steps[steps.size/2]))}?:0
     fun parse(raw:String):Double? {
@@ -132,7 +132,11 @@ data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=nul
                 })
                 rgb!=null -> addProperty("value",rgb)
                 else -> {
-                    if(heat!=null)addProperty("value",heat) else addProperty("value",brightness)
+                    when {
+                        heat==null -> addProperty("value",brightness)
+                        heat==heat.toInt().toDouble() -> addProperty("value",heat.toInt())
+                        else -> addProperty("value",heat)
+                    }
                     addProperty("relative",false)
                 }
             }

@@ -48,6 +48,7 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
     private var homes=emptyList<Home>()
     private var current:Home?=null
     private var pending=false
+    val updates=DeviceUpdates{panel.clock()}
     private var blockedUntil=0L
     private var cursor=0
     private var nextInventory=0L
@@ -66,11 +67,13 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
     private fun paint(){if(!closed)host.redraw()}
     private fun cancelWork(){
         ticket++;timer?.cancel(false);syncing=false;pending=false
+        resetLights()
     }
-    fun close(){closed=true;cancelWork();worker.shutdownNow();session=null;waiting=null}
+    fun close(){closed=true;cancelWork();updates.clear();worker.shutdownNow();session=null;waiting=null}
     fun visible(isVisible:Boolean) {
         if(closed)return
         active=isVisible;timer?.cancel(false)
+        if(!active){trackingSlider=false;if(lighting)cancelWork()}
         if(active && simulation){syncPractice();return}
         if(active && session!=null && !pending && !syncing)schedule(400)
     }
@@ -88,6 +91,7 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
             if(t==ticket && active && !closed && !pending && !syncing){
                 when{
                     blockedUntil>now()->schedule(blockedUntil-now()+200)
+                    updates.nextRead()!=null->verifyChange(updates.nextRead()!!)
                     current==null || now()>=nextInventory->refresh()
                     else->next()
                 }
@@ -124,7 +128,7 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         if(session!=null)schedule(if(blockedUntil>now())90_000 else 30_000)
     }
     private fun logout(notify:Boolean=true) {
-        cancelWork();current=null;data.clear();homes=emptyList();session=null;waiting=null
+        cancelWork();updates.clear();current=null;data.clear();homes=emptyList();session=null;waiting=null
         if(!simulation)runCatching{host.persist(null)}.onFailure{if(notify)host.notice("Не удалось удалить доступ. Отзовите его в Яндекс ID.")}
         simulation=false;status="Деморежим";panel.display(null);paint()
     }
@@ -183,7 +187,7 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
                     runCatching{host.persist(null)}
                     host.notice("Не удалось сохранить доступ. Вход действует до закрытия.")
                 }
-                current=null;data.clear();homes=emptyList();panel.display(null)
+                updates.clear();current=null;data.clear();homes=emptyList();panel.display(null)
                 session=s;blockedUntil=0;refresh(true)
             },{e->waiting=null;pending=false;status=error(e);host.notice(status);paint();schedule(5000)})
         }
@@ -256,6 +260,7 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         cancelWork()
         if(h.devices.size>1024){failed(Problem("Более 1024 устройств в одном доме"),true);return}
         val same=current?.id==h.id
+        if(!same)updates.clear() else updates.forget(data.keys-h.devices.map{it.id}.toSet())
         val prev=if(same)data.toMap() else emptyMap()
         val base=if(same)panel.plan else host.readPlan(h.id)?:panel.template
         val layout=base.link(h.devices)
@@ -282,12 +287,36 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         val item=data[id]?:return
         syncing=true
         task({api.detail(s,item)},{fresh->
-            data[id]=fresh;finishPass(h)
+            data[id]=fresh;updates.observe(fresh);finishPass(h)
         },{e->
             data[id]=item.copy(error=error(e),online=null)
             if(e is Problem && e.status in listOf(401,429,403))failed(e)
             else if(e is java.io.IOException){data.replaceAll{_,d->d.copy(error=error(e),online=null)};cursor=0;failed(e)}
             else finishPass(h)
+        })
+    }
+    // Retry reads of changed devices only. Never replay a power or heat request.
+    private fun verifyChange(id:String){
+        val s=session?:return
+        val item=data[id]
+        if(item==null){updates.forget(listOf(id));schedule(350);return}
+        syncing=true
+        task({api.detail(s,item)},{fresh->
+            syncing=false
+            data[id]=fresh;updates.observe(fresh)
+            status=when {
+                updates.nextRead()!=null -> "Проверяю состояние…"
+                updates.state(id)==ChangeState.LATE -> "Изменение не подтверждено"
+                else -> "Обновлено "+whenText(now()).takeLast(8)
+            }
+            paint();schedule(if(updates.nextRead()!=null)360 else 1200)
+        },{e->
+            syncing=false
+            if(e is Problem && e.status in listOf(401,403,429))failed(e,false,true)
+            else {
+                updates.observe(item.copy(online=null))
+                status=error(e);paint();schedule(if(updates.nextRead()!=null)450 else 1200)
+            }
         })
     }
     private fun finishPass(h:Home) {
@@ -410,6 +439,10 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         fun valid()=s===session && current?.id==home && !closed && (group==null || group in panel.plan.groups) && items.all{it.id in data}
         fun apply(target:Target,question:String){
             if(!valid())return
+            if(target.adjustment){
+                request(items.map{it.id},group,target,onMap=true,drag=trackingSlider)
+                return
+            }
             val note=if(group==null)"" else " · "+memberText(group)
             val warning=if(d.kind==Kind.KETTLE && target.on!=false)"\nПроверьте, что в чайнике достаточно воды." else ""
             host.confirm(question+" для «"+name+"»"+note+" в доме «"+title+"»?"+warning){
@@ -447,19 +480,19 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         if(enabled && items.all{it.kind==Kind.LIGHT}){
             val brightness=commonBrightness(items)
             if(brightness.isNotEmpty())option("Задать яркость"){
-                level(LevelChoice("Яркость","%",brightness,d.dimmer?.level?.toDouble())){
+                level(LevelChoice("Яркость","%",brightness,d.dimmer?.level?.toDouble(),live=true)){
                     apply(Target(brightness=it.toInt()),"Установить яркость "+decimal(it)+" %")
                 }
             }
             commonWhites(items)?.let{range->
                 option("Белый свет · теплее или холоднее"){
-                    level(LevelChoice("Температура белого света","К",range.map{it.toDouble()},d.tone.kelvin?.toDouble()?:4500.0)){
+                    level(LevelChoice("Температура белого света","К",range.map{it.toDouble()},d.tone.kelvin?.toDouble()?:4500.0,live=true)){
                         apply(Target(kelvin=it.toInt()),"Установить белый свет "+it.toInt()+" К")
                     }
                 }
             }
             if(items.all{it.tone.colored})option("Цвет света"){
-                host.pickColor(d.tone.rgb?:0xFFB559){rgb->apply(Target(rgb=rgb),"Установить цвет "+hexColor(rgb))}
+                host.pickColor(d.tone.rgb?:0xFFB559){rgb->apply(Target(rgb=rgb,preserveLevel=true),"Установить цвет "+hexColor(rgb))}
             }
         }
         if(group!=null){
@@ -505,29 +538,113 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
         val members=ids.map{data[it]?:return emptyList()}
         return if(lightsOnly)members.filter{it.kind==Kind.LIGHT} else members
     }
-    fun radialAllowed(ids:List<String>,lightsOnly:Boolean=false):Boolean {
+    fun radialAllowed(ids:List<String>,lightsOnly:Boolean=false,display:Boolean=false):Boolean {
         val s=session?:return false
         val time=now()
-        if(!s.write || pending || blockedUntil>time || s.expired(time))return false
+        if(!s.write || (!display && pending && !lighting) || blockedUntil>time || s.expired(time))return false
         if(!selectionValid(ids,if(ids.size>1)matchingGroup(ids) else null))return false
         val items=selectedItems(ids,lightsOnly)
         return items.isNotEmpty() && items.all{it.online==true && it.error.isEmpty() && (simulation || it.fresh(time))}
     }
-    fun radialSend(ids:List<String>,target:Target,lightsOnly:Boolean=false){
+    fun radialSend(ids:List<String>,target:Target,lightsOnly:Boolean=false,drag:Boolean=false){
         val selection=ids.toList()
-        request(selection,if(selection.size>1)matchingGroup(selection) else null,target,onMap=true,lightsOnly=lightsOnly)
+        request(selection,if(selection.size>1)matchingGroup(selection) else null,target,onMap=true,lightsOnly=lightsOnly,drag=drag)
     }
     fun radialRefresh(ids:List<String>,lightsOnly:Boolean=false){
         val selection=ids.toList()
         request(selection,if(selection.size>1)matchingGroup(selection) else null,null,onMap=true,lightsOnly=lightsOnly)
     }
-    private fun request(ids:List<String>,group:LampGroup?,target:Target?,onMap:Boolean=false,lightsOnly:Boolean=false){
+    // A single serialized writer per panel. The newest sample supersedes
+    // earlier unsent samples for the same lamps and control.
+    private data class LightWrite(val ids:List<String>,val group:LampGroup?,val only:Boolean,
+        val items:List<Thing>,val goal:Target)
+    private val lightQueue=mutableListOf<LightWrite>()
+    private val previews=mutableMapOf<String,Thing>()
+    private var lighting=false
+    private var posting=false
+    private var holding=false
+    private var nextPost=0L
+    private var lightTimer:ScheduledFuture<*>?=null
+    private var lightTick=0L
+
+    private fun resetLights(){
+        lightTimer?.cancel(false);lightTick++
+        lightQueue.clear();previews.clear()
+        posting=false;holding=false;lighting=false;updates.release()
+    }
+    private fun queueLight(ids:List<String>,group:LampGroup?,only:Boolean,items:List<Thing>,goal:Target,drag:Boolean){
+        if(!lighting){
+            cancelWork()
+            lighting=true;pending=true
+        }
+        val receivers=items.map{previews[it.id]?:it}
+        val write=LightWrite(ids.toList(),group,only,receivers,goal)
+        lightQueue.removeAll{it.ids==ids && it.only==only && (it.goal.brightness==null)==(goal.brightness==null)}
+        lightQueue+=write
+        receivers.forEach{previews[it.id]=it.withLightEdit(goal)}
+        holding=drag
+        updates.expect(items,goal,drag)
+        status="Настраиваю свет…"
+        pumpLights()
+        paint()
+    }
+    private var trackingSlider=false
+    fun startLightGesture(){trackingSlider=true}
+    fun endLightGesture(){
+        trackingSlider=false
+        if(!holding)return
+        holding=false;updates.release()
+        pumpLights();paint()
+    }
+    private fun later(ms:Long,block:()->Unit){
+        val tick=++lightTick
+        lightTimer=worker.schedule({host.ui{
+            if(tick==lightTick && lighting && !closed)block()
+        }},ms,TimeUnit.MILLISECONDS)
+    }
+    private fun pumpLights(){
+        if(!lighting || posting)return
+        lightTimer?.cancel(false);lightTick++
+        if(lightQueue.isEmpty()){
+            if(!holding)later(360){
+                resetLights();pending=false
+                status="Проверяю состояние…";paint()
+                val id=updates.nextRead()
+                if(id!=null && active)verifyChange(id) else schedule(1200)
+            }
+            return
+        }
+        val wait=nextPost-System.nanoTime()
+        if(wait>0){later(wait/1_000_000L+1){pumpLights()};return}
+        val op=lightQueue.removeAt(0)
+        val s=session
+        if(s==null || !selectionValid(op.ids,op.group) ||
+            selectedItems(op.ids,op.only).map{it.id}!=op.items.map{it.id}){
+            resetLights();pending=false;status="Состав группы изменился";paint();schedule(400);return
+        }
+        posting=true
+        nextPost=System.nanoTime()+320_000_000L
+        task({api.lights(s,op.items,op.goal)},{accepted->
+            posting=false
+            if(accepted.size!=op.items.size){
+                status="Проверьте · "+op.items.filter{it.id !in accepted}.joinToString(", ",limit=2){localName(it)}
+                paint()
+            }
+            pumpLights()
+        },{e->
+            resetLights()
+            failed(e,false,true)
+            if(e !is Problem || e.status !in listOf(401,403,429))schedule(450)
+        })
+    }
+
+    private fun request(ids:List<String>,group:LampGroup?,target:Target?,onMap:Boolean=false,lightsOnly:Boolean=false,drag:Boolean=false){
         val s=session?:return
         fun feedback(message:String){
             if(onMap){status=message;paint()}else host.notice(message)
         }
         if(!selectionValid(ids,group)){feedback("Выберите устройство или группу заново");return}
-        if(pending || blockedUntil>now()){feedback("Подождите завершения запроса");return}
+        if((pending && !(lighting && target?.adjustment==true)) || blockedUntil>now()){feedback("Подождите завершения запроса");return}
         if(s.expired(now())){feedback("Войдите в Яндекс заново");return}
         if(simulation)syncPractice()
         val items=selectedItems(ids,lightsOnly)
@@ -551,7 +668,12 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
             if(!onMap){if(group==null)detail(ids.first()) else groupCard(group)}
             paint();return
         }
+        if(target!=null && target.adjustment){
+            queueLight(ids,group,lightsOnly,items,target,drag)
+            return
+        }
         cancelWork();pending=true
+        if(target==null)updates.forget(items.map{it.id}) else updates.expect(items,target)
         status=if(target==null)"Проверка…" else "Выполняю команду…";paint()
         val generation=ticket
         task({
@@ -572,7 +694,7 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
             accepted to fresh
         },{(accepted,fresh)->
             pending=false
-            fresh.forEach{data[it.id]=it}
+            fresh.forEach{data[it.id]=it;updates.observe(it)}
             status="Обновлено "+whenText(now()).takeLast(8)
             if(group!=null && target!=null){
                 val denied=items.filter{it.id !in accepted}
@@ -600,10 +722,11 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
                 }
             }else if(!target.observed(fresh.first()))
                 feedback(if(onMap)"Ожидаем новое состояние" else "Команда принята. Новое состояние ещё не получено.")
-            paint();schedule(1200)
+            paint();schedule(if(updates.nextRead()!=null)360 else 1200)
         },{e->
-            items.forEach{data[it.id]=it.copy(error=error(e),online=null)}
+            if(target==null)items.forEach{data[it.id]=it.copy(error=error(e),online=null)}
             failed(e,!onMap,onMap)
+            if(target!=null && (e !is Problem || e.status !in listOf(401,403,429)))schedule(400)
         })
     }
 }

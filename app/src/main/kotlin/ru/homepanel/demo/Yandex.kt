@@ -336,8 +336,11 @@ class Yandex(private val wire:Wire=Tls,private val clock:()->Long=System::curren
             if(before.id !in post(session,listOf(before),target))
                 throw Problem("Чайник не подтвердил установку температуры")
             val checked=detail(session,before)
-            if(checked.heat?.setting?.let{abs(it-target.heat)<1e-6}!=true || checked.online!=true)
-                throw Problem("Цель не подтверждена. Проверьте чайник, команда включения не отправлена")
+            val reported=checked.heat?.setting
+            if(reported==null || abs(reported-target.heat)>=1e-6 || checked.online!=true){
+                val actual=reported?.let{"Получено "+decimal(it)+" °C"}?:"Нет подтверждения"
+                throw Problem(actual+" вместо "+decimal(target.heat)+" °C. Включение не отправлено")
+            }
             if(checked.power==true)return
             if(!stillActive())throw Problem("Включение отменено")
             if(checked.id !in post(session,listOf(checked),Target(on=true)))

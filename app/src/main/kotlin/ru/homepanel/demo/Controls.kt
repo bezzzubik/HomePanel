@@ -88,7 +88,8 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
             val chosen=edit && i==panel.device
             if(chosen || !edit && panel.radial.owner==i)rect(b,16.0,MINT)
             if(!edit && j>0)line(Pt(X+65,y-step/2),Pt(X+W,y-step/2),0xE8EEE9,1.0)
-            deviceBadge(panel.visual(d),Pt(X+25,y),22.5)
+            val state=panel.stateOf(d)
+            deviceBadge(panel.visual(d),Pt(X+25,y),22.5,waiting=state==ChangeState.WAITING)
             fitted(plan.title(d),Pt(X+64,y-11),if(edit)243.0 else 194.0,18.5,INK,true)
             val t=panel.remote(d)
             val where=if(group!=null)panel.roomText(d)+" · "+if(group.ids.all{id->panel.cloud?.data?.get(id)?.kind==Kind.LIGHT})lampCount(group.ids.size) else memberCount(group.ids.size) else if(d.zone<0 && !t?.room.isNullOrBlank()) "Не на плане · "+t.room else panel.roomText(d)
@@ -99,6 +100,8 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
                 icon(if(d.zone>=0)"eye" else "eyeOff",eye,24.0,if(d.zone>=0)GREEN else 0x9E6331)
             } else if(live){
                 val value=when{
+                    state==ChangeState.WAITING->"Ждём…"
+                    state==ChangeState.LATE->"Проверить"
                     group!=null->panel.cloud?.groupSummary(group)?:"—"
                     t==null || t.error.isNotBlank()->"Нет данных"
                     t.readAt==0L->"Запрос…"

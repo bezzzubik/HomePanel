@@ -1,0 +1,68 @@
+package ru.homepanel.demo
+
+enum class ChangeState { READY, WAITING, LATE }
+
+// Only read-back, never a successful HTTP POST alone, acknowledges a change.
+// All calls run on the UI thread. Deadlines use a monotonic clock.
+class DeviceUpdates(private val clock:()->Long) {
+    private class Expected(val goals:List<Target>,var deadline:Long)
+    private val pending=linkedMapOf<String,Expected>()
+    private val due=linkedSetOf<String>()
+    private var held=emptySet<String>()
+
+    fun clear(){pending.clear();due.clear();held=emptySet()}
+    fun forget(ids:Collection<String>){ids.forEach{pending.remove(it);due.remove(it)}}
+    fun expect(items:List<Thing>,goal:Target,drag:Boolean=false) {
+        val deadline=clock()+3_000_000_000L
+        for(item in items){
+            // Brightness and hue may be edited in the same burst.
+            val keep=pending[item.id]?.goals.orEmpty().filter{
+                goal.adjustment && it.adjustment && (goal.brightness==null)!=(it.brightness==null)
+            }
+            pending[item.id]=Expected(keep+goal,deadline)
+            due.add(item.id)
+        }
+        if(drag)held=items.map{it.id}.toSet()
+    }
+    fun release(){
+        if(held.isEmpty())return
+        val deadline=clock()+3_000_000_000L
+        for(id in held)pending[id]?.deadline=deadline
+        held=emptySet()
+    }
+    fun state(id:String):ChangeState {
+        val expected=pending[id]?:return ChangeState.READY
+        return if(id in held || clock()<expected.deadline)ChangeState.WAITING else ChangeState.LATE
+    }
+    fun state(ids:Collection<String>):ChangeState {
+        if(ids.any{state(it)==ChangeState.WAITING})return ChangeState.WAITING
+        return if(ids.any{state(it)==ChangeState.LATE})ChangeState.LATE else ChangeState.READY
+    }
+    fun observe(item:Thing){
+        due.remove(item.id)
+        val expectation=pending[item.id]?:return
+        if(expectation.goals.all{it.observed(item)})pending.remove(item.id)
+        else if(state(item.id)==ChangeState.WAITING)due.add(item.id)
+    }
+    fun nextRead()=due.firstOrNull()
+    val repaintAfter:Long? get(){
+        val now=clock()
+        val end=pending.filterKeys{it !in held}.values.map{it.deadline}.filter{it>now}.minOrNull()?:return null
+        return (end-now)/1_000_000L+1
+    }
+}
+
+val Target.adjustment get()=brightness!=null || kelvin!=null || rgb!=null
+
+// Intermediate HSV requests must keep the last local hue and level even if
+// the previous packet has not been read back yet. Never publish this as a reading.
+fun Thing.withLightEdit(target:Target):Thing {
+    val level=target.brightness?:dimmer?.level
+    val current=dimmer?.hsv
+    val hsv=if(current==null)null else if(target.rgb!=null){
+        val color=rgbToHsv(target.rgb)
+        Hsv(color.get("h").asInt,color.get("s").asInt,level?:current.v)
+    }else current.copy(v=level?:current.v)
+    return copy(dimmer=dimmer?.copy(level=level,hsv=hsv),
+        tone=tone.copy(hsvLevel=target.brightness?:tone.hsvLevel))
+}

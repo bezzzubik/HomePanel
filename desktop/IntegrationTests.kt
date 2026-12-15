@@ -250,8 +250,7 @@ fun integrationTests(folder:File,verify:(String,Boolean)->Unit){
     host.choices.add(1);hub.detail("lamp")
     verify("cancel switch",host.confirmation.contains("Выключить") && sim.writes==count)
     host.inputValue="56"
-    host.choices.add(2);hub.detail("lamp")
-    verify("cancel brightness",host.confirmation.contains("56 %") && sim.writes==count)
+    host.confirmation=""
     host.approve=true
     sim.action=done
     val before=sim.lampReads
@@ -259,10 +258,12 @@ fun integrationTests(folder:File,verify:(String,Boolean)->Unit){
     host.waitFor{host.message.startsWith("Команда принята")}
     verify("read back real state after POST",sim.writes==count+1 && sim.lampReads>before && hub.data["lamp"]?.power==true)
     sim.action=done.replace("on_off","range").replace("\"on\"","\"brightness\"")
-    host.message=""
+    host.message="";host.confirmation="";host.approve=false
+    val previousReads=sim.lampReads
     host.choices.add(2);hub.detail("lamp")
-    host.waitFor{host.message.startsWith("Команда принята")}
-    verify("confirmed dimmer command",sim.writes==count+2 && sim.lastPayload.contains("\"value\":56"))
+    host.waitFor{sim.lampReads>previousReads && sim.writes==count+2}
+    verify("card applies brightness without confirmation",host.confirmation.isEmpty() && sim.lastPayload.contains("\"value\":56"))
+    host.approve=true
     host.choices.add(3);hub.menu()
     verify("logout cleans token and restores demo",host.access==null && !panel.live && panel.plan==demoBefore)
     hub.close()
