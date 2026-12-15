@@ -25,7 +25,7 @@ function Invoke-PanelTool([string]$File, [string[]]$Params) {
     if ($LASTEXITCODE -ne 0) { throw "Build step failed ($LASTEXITCODE) using $File" }
 }
 function Invoke-PanelCompile([string[]]$Sources, [string]$Classpath, [string]$Target) {
-    $flags = @('-Dfile.encoding=UTF-8','-cp',"$lib/*",'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
+    $flags = @('-Dfile.encoding=UTF-8','-cp',$compilerCp,'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler',
         '-jvm-target','1.8','-no-stdlib','-no-reflect','-classpath',$Classpath,'-d',$Target)
     Invoke-PanelTool $java ($flags + $Sources)
 }
@@ -55,6 +55,9 @@ if ($CI) {
     $std = Join-Path $lib 'kotlin-stdlib.jar'
     $d8 = Join-Path $Studio 'plugins/android/lib/r8.jar'
 }
+# On Unix pwsh can expand a wildcard into multiple arguments before java receives it.
+$compilerCp = (Get-ChildItem -LiteralPath $lib -File -Filter '*.jar' | Sort-Object Name | ForEach-Object FullName) -join $sep
+if (-not $compilerCp) { throw 'Empty Kotlin compiler classpath' }
 $annotations = Join-Path $lib 'annotations-13.0.jar'
 foreach ($file in @($java,$std,$annotations)) { if (-not (Test-Path -LiteralPath $file)) { throw "Missing $file" } }
 $src = Join-Path $Project 'app/src/main/kotlin/ru/homepanel/demo'
