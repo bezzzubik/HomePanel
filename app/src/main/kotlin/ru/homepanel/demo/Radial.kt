@@ -206,7 +206,7 @@ class Radial(private val panel:Panel) {
     }
     private fun send(goal:Target){
         if(!sync()){close();return}
-        if(waiting && !goal.adjustment){info("Ждём ответ устройства");return}
+        if(waiting && !lightDial){info("Ждём ответ устройства");return}
         if(!controllable){info("Обновите данные и проверьте доступ");return}
         if(panel.live){
             if(hub?.radialAllowed(activeIds,lightsOnly)!=true){info("Дождитесь ответа на команду");return}
@@ -218,7 +218,7 @@ class Radial(private val panel:Panel) {
             if(d.on!=result.power && result.power!=null)
                 panel.change(panel.plan.copy(devices=panel.plan.devices.with(owner,d.copy(on=result.power))))
         }
-        if(goal.adjustment)return
+        if(lightDial && goal.adjustment)return
         switch(Page.ACTIONS)
         if(!panel.live || hub?.simulation==true)info("Применено в деморежиме")
     }

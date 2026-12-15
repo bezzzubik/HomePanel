@@ -68,6 +68,7 @@ fun interactionTests(folder:File,verify:(String,Boolean)->Unit){
         press("next");verify("next preset page","preset:6" in menu.ids)
         press("prev");press("preset:2")
         verify("sunset via actual tile",hub.data["test-light-0"]?.tone?.rgb==0xFF794B)
+        verify("preset returns to the lighting controls",menu.ids.containsAll(controls))
         outside()
         pick("test-pot")
         verify("kettle actions",menu.ids.containsAll(listOf("heat","water","power")))

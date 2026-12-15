@@ -16,7 +16,7 @@ class DeviceUpdates(private val clock:()->Long) {
         val deadline=clock()+3_000_000_000L
         for(item in items){
             // Brightness and hue may be edited in the same burst.
-            val keep=pending[item.id]?.goals.orEmpty().filter{
+            val keep=pending[item.id]?.takeIf{state(item.id)==ChangeState.WAITING}?.goals.orEmpty().filter{
                 goal.adjustment && it.adjustment && (goal.brightness==null)!=(it.brightness==null)
             }
             pending[item.id]=Expected(keep+goal,deadline)
@@ -41,8 +41,12 @@ class DeviceUpdates(private val clock:()->Long) {
     fun observe(item:Thing){
         due.remove(item.id)
         val expectation=pending[item.id]?:return
-        if(expectation.goals.all{it.observed(item)})pending.remove(item.id)
-        else if(state(item.id)==ChangeState.WAITING)due.add(item.id)
+        val remaining=expectation.goals.filterNot{it.observed(item)}
+        if(remaining.isEmpty())pending.remove(item.id)
+        else {
+            if(remaining.size!=expectation.goals.size)pending[item.id]=Expected(remaining,expectation.deadline)
+            if(state(item.id)==ChangeState.WAITING)due.add(item.id)
+        }
     }
     fun nextRead()=due.firstOrNull()
     val repaintAfter:Long? get(){
