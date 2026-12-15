@@ -5,7 +5,9 @@ enum class ChangeState { READY, WAITING, LATE }
 // Only read-back, never a successful HTTP POST alone, acknowledges a change.
 // All calls run on the UI thread. Deadlines use a monotonic clock.
 class DeviceUpdates(private val clock:()->Long) {
-    private class Expected(val goals:List<Target>,var deadline:Long)
+    private class Expected(val before:Thing,var goals:List<Target>,var deadline:Long){
+        var reportedHeat:Double?=null
+    }
     private val pending=linkedMapOf<String,Expected>()
     private val due=linkedSetOf<String>()
     private var held=emptySet<String>()
@@ -19,7 +21,7 @@ class DeviceUpdates(private val clock:()->Long) {
             val keep=pending[item.id]?.takeIf{state(item.id)==ChangeState.WAITING}?.goals.orEmpty().filter{
                 goal.adjustment && it.adjustment && (goal.brightness==null)!=(it.brightness==null)
             }
-            pending[item.id]=Expected(keep+goal,deadline)
+            pending[item.id]=Expected(item,keep+goal,deadline)
             due.add(item.id)
         }
         if(drag)held=items.map{it.id}.toSet()
@@ -38,13 +40,25 @@ class DeviceUpdates(private val clock:()->Long) {
         if(ids.any{state(it)==ChangeState.WAITING})return ChangeState.WAITING
         return if(ids.any{state(it)==ChangeState.LATE})ChangeState.LATE else ChangeState.READY
     }
+    // A transient offline or empty reply must not dismantle an open menu.
+    // These capabilities are only for drawing. Dispatch still checks live data.
+    fun forMenu(item:Thing):Thing = if(state(item.id)==ChangeState.WAITING)
+        pending[item.id]?.before?:item else item
+    fun heatWarning(id:String):String? {
+        val expectation=pending[id]?:return null
+        val goal=expectation.goals.singleOrNull()?.heat?:return null
+        val actual=expectation.reportedHeat?:return null
+        if(kotlin.math.abs(actual-goal)<1e-6)return null
+        return "Задано "+decimal(actual)+" °C вместо "+decimal(goal)+" °C"
+    }
     fun observe(item:Thing){
         due.remove(item.id)
         val expectation=pending[item.id]?:return
         val remaining=expectation.goals.filterNot{it.observed(item)}
         if(remaining.isEmpty())pending.remove(item.id)
         else {
-            if(remaining.size!=expectation.goals.size)pending[item.id]=Expected(remaining,expectation.deadline)
+            expectation.goals=remaining
+            if(item.online==true)expectation.reportedHeat=item.heat?.setting
             if(state(item.id)==ChangeState.WAITING)due.add(item.id)
         }
     }

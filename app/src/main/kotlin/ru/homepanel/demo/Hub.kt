@@ -306,7 +306,7 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
             data[id]=fresh;updates.observe(fresh)
             status=when {
                 updates.nextRead()!=null -> "Проверяю состояние…"
-                updates.state(id)==ChangeState.LATE -> "Изменение не подтверждено"
+                updates.state(id)==ChangeState.LATE -> updates.heatWarning(id)?:"Изменение не подтверждено"
                 else -> "Обновлено "+whenText(now()).takeLast(8)
             }
             paint();schedule(if(updates.nextRead()!=null)360 else 1200)
@@ -563,7 +563,7 @@ class Hub(private val panel:Panel,private val host:Platform,private val api:Yand
     private var lighting=false
     private var posting=false
     private var holding=false
-    private var nextPost=0L
+    private var nextPost=System.nanoTime()
     private var lightTimer:ScheduledFuture<*>?=null
     private var lightTick=0L
 

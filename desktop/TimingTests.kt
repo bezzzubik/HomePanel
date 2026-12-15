@@ -27,8 +27,9 @@ private class TimingWire:Wire {
               {"type":"devices.capabilities.range","parameters":{"instance":"brightness","range":{"min":1,"max":100,"precision":1}},
                "state":{"instance":"brightness","value":$level}}]}"""
             when(++reads){
-                2->check(powerReply.await(12,TimeUnit.SECONDS))
-                3->check(staleReply.await(12,TimeUnit.SECONDS))
+                2->return Response(200,"""{"status":"ok","id":"lamp","state":"offline"}""")
+                3->check(powerReply.await(12,TimeUnit.SECONDS))
+                4->check(staleReply.await(12,TimeUnit.SECONDS))
             }
             return Response(200,reply)
         }
@@ -78,7 +79,11 @@ fun timingTests(verify:(String,Boolean)->Unit){
         panel.pickOnMap(panel.plan.devices.indexOf(d))
         render(300)
         tap("power")
-        host.waitFor{wire.reads==2}
+        host.waitFor{hub.data["lamp"]?.online==false}
+        render()
+        verify("temporary offline response keeps the ring but cannot authorize a command",
+            "power" in menu.ids && "brightness" in menu.ids && "update" !in menu.ids && !hub.radialAllowed(listOf("lamp")))
+        host.waitFor{wire.reads==3}
         verify("pending power keeps the controls and grays only the selected device",
             panel.stateOf(d)==ChangeState.WAITING && "power" in menu.ids && "update" !in menu.ids)
         render(2999)
@@ -104,10 +109,10 @@ fun timingTests(verify:(String,Boolean)->Unit){
         host.waitFor{wire.levels.lastOrNull()==51}
         render(4000)
         verify("drag coalesces writes, defers reads and keeps the dial after three seconds",
-            wire.levels.toList()==listOf(18,51) && wire.reads==2 &&
+            wire.levels.toList()==listOf(18,51) && wire.reads==3 &&
                 panel.stateOf(d)==ChangeState.WAITING && "plus" in menu.ids && "apply" !in menu.ids)
         panel.release(c+Pt(0.0,-112.0))
-        host.waitFor{wire.reads==3}
+        host.waitFor{wire.reads==4}
         tap("plus")
         wire.staleReply.countDown()
         host.waitFor{
@@ -116,7 +121,7 @@ fun timingTests(verify:(String,Boolean)->Unit){
         }
         render()
         verify("readback preserves the new dial value and open controls",
-            wire.levels.toList()==listOf(18,51,52) && wire.reads==4 &&
+            wire.levels.toList()==listOf(18,51,52) && wire.reads==5 &&
                 panel.stateOf(d)==ChangeState.READY && "plus" in menu.ids && "apply" !in menu.ids)
     }finally{
         wire.powerReply.countDown();wire.staleReply.countDown();hub.close()

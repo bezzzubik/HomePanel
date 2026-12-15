@@ -123,7 +123,10 @@ class Radial(private val panel:Panel) {
         if(!open || history!==panel.history || panel.mode!=Mode.OVERVIEW || home!=hub?.activeHome.orEmpty())return false
         if(panel.plan.devices.getOrNull(owner)?.key!=key || panel.plan.group(key)!=group)return false
         activeIds=when{member!=null->listOf(member!!);forGroup->group!!.ids;else->listOf(key)}
-        val items=if(panel.live)activeIds.mapNotNull{hub?.data?.get(it)}else listOf(preview())
+        val items=if(panel.live){
+            val live=hub?:return false
+            activeIds.mapNotNull{live.data[it]?.let(live.updates::forMenu)}
+        }else listOf(preview())
         if(items.size!=activeIds.size)return false
         lamps=if(lightsOnly)items.filter{it.kind==Kind.LIGHT} else items
         return if(lightsOnly)forGroup && lamps.size>=2 else lamps.isNotEmpty()
@@ -182,8 +185,13 @@ class Radial(private val panel:Panel) {
                 // Unwrap while held. Crossing the gap beyond 100 °C must
                 // stay at the upper stop, even if the pointer crosses 0°.
                 if(held && dist<48.0)return true
-                dialAngle=if(held) a+360*round((dialAngle-a)/360.0)
-                    else if(a>315)a-360 else a
+                dialAngle=when{
+                    !held -> if(a>315)a-360 else a
+                    // A fast move across the centre can skip more than half
+                    // a turn. Both samples are still on the active arc.
+                    a<=270 && dialAngle in 0.0..270.0 -> a
+                    else -> a+360*round((dialAngle-a)/360.0)
+                }
                 index=(options.lastIndex*dialAngle.coerceIn(0.0,270.0)/270).roundToInt()
             }
             else -> return false
@@ -356,7 +364,9 @@ class Radial(private val panel:Panel) {
                 val tag=pos+Pt(.0,40.0)
                 fitted(petal.name,tag,width,14.2,INK,true,.5)
             }
-            hit(petal.id,pos,32.0,petal.action)
+            hit(petal.id,pos,32.0){
+                if(busy)info("Ждём ответ устройства") else petal.action()
+            }
         }
         if(scale>.38)drawCore()
     }
@@ -415,7 +425,12 @@ class Radial(private val panel:Panel) {
                 if(next!=index){index=next;applyLight()}
             }
             val bound=if(side<0)options.first() else options.last()
-            text(decimal(bound),center+Pt(92.0*side,112.0),14.0,CAPTION,false,.5)
+            val end=center+Pt(92.0*side,112.0)
+            text(decimal(bound),end,14.0,CAPTION,false,.5)
+            hit(if(side<0)"min" else "max",end,21.0){
+                index=if(side<0)0 else options.lastIndex
+                applyLight()
+            }
         }
         fitted(label,center-Pt(.0,156.0),190.0,19.0,INK,true,.5)
         if(mode==Page.HEAT)pill("apply","Далее",.0,145.0,158.0){
@@ -521,7 +536,7 @@ class Radial(private val panel:Panel) {
                 ring(actions(),false)
                 val note=when{
                     waiting -> "Ждём ответ устройства"
-                    state==ChangeState.LATE -> "Нет подтверждения"
+                    state==ChangeState.LATE -> hub?.updates?.heatWarning(selected.id)?:"Нет подтверждения"
                     panel.live && hub?.writable==false -> "Только просмотр"
                     !forGroup && selected.online==false -> "Вне сети"
                     !controllable -> "Обновите данные"
