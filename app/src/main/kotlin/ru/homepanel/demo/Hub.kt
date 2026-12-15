@@ -435,9 +435,9 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
     }
     fun groupSummary(g:LampGroup):String {
         val members=g.ids.mapNotNull{data[it]}
-        val online=members.filter{it.online==true && it.error.isEmpty() && (simulation || it.fresh(now()))}
+        val online=availableLamps(members).filter{it.online==true && it.error.isEmpty() && (simulation || it.fresh(now()))}
         if(online.size<g.ids.size || online.any{it.power==null})
-            return online.size.toString()+"/"+g.ids.size+" в сети"
+            return online.size.toString()+"/"+g.ids.size+" дост."
         val on=online.count{it.power==true}
         return if(on==0)"Выкл." else "$on из "+g.ids.size
     }
@@ -446,15 +446,18 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         syncPractice()
         val members=g.ids.mapNotNull{data[it]}
         if(members.size!=g.ids.size)return
+        val usable=availableLamps(members)
         val text=buildString{
             append(memberText(g)+"  ·  "+groupSummary(g))
             if(!writable)append("\nТолько просмотр")
             if(simulation)append("\nТестовый дом · без сети")
             for(d in members)append("\n"+localName(d)+"  ·  "+stateOf(d))
-            if(members.any{it.online!=true || !it.fresh(now())})append("\nОбновите состояния всех устройств для общей команды.")
-            else if(members.all{it.kind==Kind.LIGHT}){
-                if(commonBrightness(members).isEmpty())append("\nНет общей регулировки яркости.")
-                if(commonWhites(members)==null && members.any{!it.tone.colored})
+            if(usable.isEmpty() || usable.any{it.online!=true || !it.fresh(now())})
+                append("\nОбновите состояния устройств для общей команды.")
+            else if(usable.all{it.kind==Kind.LIGHT}){
+                if(usable.size<members.size)append("\nКоманды получат только доступные лампы · "+usable.size+" из "+members.size)
+                if(commonBrightness(usable).isEmpty())append("\nНет общей регулировки яркости.")
+                if(commonWhites(usable)==null && usable.any{!it.tone.colored})
                     append("\nНастройка света доступна отдельно для совместимых ламп.")
             }else if(!canGroupPower(members,true))append("\nУправляйте устройствами по отдельности.")
         }
@@ -462,6 +465,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
     }
     private fun localName(d:Thing)=panel.plan.devices.firstOrNull{it.key==d.id}?.title?:d.name
     private fun stateOf(d:Thing)=when{
+        updates.state(d.id)==ChangeState.LATE->"Нет подтверждения"
         d.error.isNotBlank()->d.error
         !d.fresh(now())->"Обновите данные"
         else->d.summary
@@ -498,24 +502,28 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         }
         card(localName(d),text,listOf(d),null)
     }
-    private fun card(name:String,body:String,items:List<Thing>,group:LampGroup?){
+    private fun card(name:String,body:String,members:List<Thing>,group:LampGroup?){
         val s=session?:return
         val home=current?.id?:return
-        val d=items.first()
+        val ids=members.map{it.id}
+        val items=availableLamps(members)
+        val partial=items.size<members.size
+        val d=items.firstOrNull()?:members.first()
         val options=mutableListOf<String>()
         val run=mutableListOf<()->Unit>()
         fun option(title:String,action:()->Unit){options+=title;run+=action}
-        fun valid()=s===session && current?.id==home && !closed && (group==null || group in panel.plan.groups) && items.all{it.id in data}
+        fun valid()=s===session && current?.id==home && !closed && (group==null || group in panel.plan.groups) && ids.all{it in data}
+        fun ready()=valid() && availableLamps(ids.map{data.getValue(it)}).map{it.id}==items.map{it.id}
         fun apply(target:Target,question:String){
-            if(!valid())return
+            if(!ready()){host.notice("Доступность изменилась. Откройте карточку заново");return}
             if(target.adjustment){
-                request(items.map{it.id},group,target,onMap=true,drag=trackingSlider)
+                request(ids,group,target,onMap=true,drag=trackingSlider)
                 return
             }
-            val note=if(group==null)"" else " · "+memberText(group)
+            val note=if(group==null)"" else if(partial)" · "+items.size+" из "+members.size else " · "+memberText(group)
             val warning=if(d.kind==Kind.KETTLE && target.on!=false)"\nПроверьте, что в чайнике достаточно воды." else ""
             host.confirm(question+" для «"+name+"»"+note+" в доме «"+title+"»?"+warning){
-                if(valid())request(items.map{it.id},group,target)
+                if(ready())request(ids,group,target) else host.notice("Доступность устройств изменилась")
             }
         }
         fun level(choice:LevelChoice,select:(Double)->Unit){
@@ -525,9 +533,9 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             }
         }
         option(if(group==null)"Обновить устройство" else "Обновить группу"){
-            request(items.map{it.id},group,null)
+            request(ids,group,null)
         }
-        val enabled=s.write && !pending && traffic.cooldown==0L && items.all{it.fresh(now()) && it.online==true}
+        val enabled=s.write && !pending && traffic.cooldown==0L && items.isNotEmpty() && !checking(items) && items.all{it.fresh(now()) && it.online==true}
         if(enabled && group==null && d.canPower && d.power!=null && d.kind in listOf(Kind.LIGHT,Kind.SOCKET,Kind.KETTLE)){
             val goal=d.power!=true
             if(!goal || !d.heatBlocked){
@@ -536,8 +544,8 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             }
         }
         if(enabled && group!=null){
-            if(canGroupPower(items,true))option("Включить все"){apply(Target(on=true),"Включить питание")}
-            if(canGroupPower(items,false))option("Выключить все"){apply(Target(on=false),"Выключить питание")}
+            if(groupPowerAllowed(items,true))option(if(partial)"Включить доступные" else "Включить все"){apply(Target(on=true),"Включить питание")}
+            if(groupPowerAllowed(items,false))option(if(partial)"Выключить доступные" else "Выключить все"){apply(Target(on=false),"Выключить питание")}
         }
         if(enabled && group==null && d.kind==Kind.KETTLE && d.canPower && d.power!=null && !d.heatBlocked)d.heat?.let{heat->
             option("Нагреть до…"){
@@ -566,8 +574,8 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         }
         if(group!=null){
             option("Управлять по отдельности"){
-                host.menu(name,"Выберите устройство",items.map{localName(it)+" · "+stateOf(it)}){i->
-                    if(valid())detail(items[i].id)
+                host.menu(name,"Выберите устройство",members.map{localName(it)+" · "+stateOf(it)}){i->
+                    if(valid())detail(members[i].id)
                 }
             }
             option("Изменить название и состав"){editGroup(group)}
@@ -615,9 +623,6 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         return items.filter{it.online==true && it.error.isEmpty() && (simulation || it.fresh(time)) &&
             updates.state(it.id)!=ChangeState.LATE}
     }
-    private fun groupPowerAllowed(items:List<Thing>,on:Boolean)=
-        if(items.size==1)items[0].kind==Kind.LIGHT && items[0].canPower && items[0].power!=null
-        else canGroupPower(items,on)
     private fun checking(items:List<Thing>)=items.any{it.id in checking && updates.state(it.id)!=ChangeState.LATE}
     fun radialAllowed(ids:List<String>,lightsOnly:Boolean=false,display:Boolean=false):Boolean {
         val s=session?:return false

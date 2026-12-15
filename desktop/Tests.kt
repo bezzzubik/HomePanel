@@ -176,5 +176,6 @@ fun main(args:Array<String>){
     interactionTests(folder,::verify)
     timingTests(::verify)
     trafficTests(::verify)
+    parallelTests(::verify)
     println("$tests checks passed")
 }
