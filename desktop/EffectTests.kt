@@ -12,26 +12,52 @@ import kotlin.math.abs
 private val fire=LightEffect.SLOW_FIRE
 
 fun effectTests(folder:File,verify:(String,Boolean)->Unit){
-    val samples=(0..2400).map{fire.frame(it*.75)}
+    val step=fire.intervalMs/1000.0
+    val samples=(0..2400).map{fire.frame(it*step)}
     verify("warm spectrum and changing light without blackouts",samples.all{
         val hsv=rgbToHsv(it.rgb)
         hsv.get("h").asInt in 7..39 && hsv.get("v").asInt==100 && it.brightness in 28..74
     } && samples.minOf{it.brightness}<32 && samples.maxOf{it.brightness}>70)
-    verify("small adjacent steps over a half hour",samples.zipWithNext().all{(a,b)->
-        abs(a.brightness-b.brightness)<=6 && abs((a.rgb shr 8 and 255)-(b.rgb shr 8 and 255))<=20
+    val d=practiceHouse(System.currentTimeMillis()).devices.first{it.tone.model=="hsv"}
+    fun channelStep(a:LightFrame,b:LightFrame)=listOf(0,8,16).maxOf{shift->
+        abs((a.rgb shr shift and 255)-(b.rgb shr shift and 255))
+    }
+    fun wireColor(f:LightFrame):Hsv{
+        val value=f.targets(d).single().action(d).getAsJsonObject("state").getAsJsonObject("value")
+        return Hsv(value["h"].asInt,value["s"].asInt,value["v"].asInt)
+    }
+    verify("five lamps stay within one brightness point and four RGB units per step",(0..4).all{i->
+        (0..2400).map{fire.frame(it*step,i)}.zipWithNext().all{(a,b)->
+            abs(a.brightness-b.brightness)<=1 && channelStep(a,b)<=4
+        }
     })
-    val initial=LightFrame(0xFFFFFF,91)
-    verify("fade starts at the old level and blends into the wave",
-        fire.frame(0.0,0,initial)==initial && fire.frame(8.0,0,initial)==fire.frame(8.0) &&
-        fire.frame(7.99,0,initial).brightness==fire.frame(8.0).brightness)
+    verify("actual HSV commands avoid hue jitter at low brightness",(0..4).all{i->
+        (0..2400).map{wireColor(fire.frame(it*step,i))}.zipWithNext().all{(a,b)->
+            abs(a.h-b.h)<=1 && abs(a.s-b.s)<=1 && abs(a.v-b.v)<=1
+        }
+    })
+    verify("slow responses cannot skip over a normal frame",step==.75 &&
+        fire.advanceSeconds(-1)==.0 && fire.advanceSeconds(100_000_000L)==.1 &&
+        fire.advanceSeconds(1_250_000_000L)==step && fire.advanceSeconds(10_000_000_000L)==step)
+    verify("fade from bright or dim white stays gradual and meets the wave",(0..4).all{i->
+        listOf(1,60,100).all{level->
+            val start=LightFrame(0xFFFFFF,level)
+            val ramp=(0..32).map{fire.frame(it*step,i,start)}
+            ramp.first()==start && ramp.last()==fire.frame(24.0,i) &&
+                ramp.zipWithNext().all{(a,b)->abs(a.brightness-b.brightness)<=3 && channelStep(a,b)<=12}
+        }
+    })
     verify("neighbouring lights have a small phase offset",(0..4).map{fire.frame(10.0,it)}.distinct().size>=3)
-    val d=practiceHouse(System.currentTimeMillis()).devices.first()
     val rgb=d.copy(dimmer=Dimmer(0,100,10,60),tone=LightTone("rgb"))
     val sample=LightFrame(0xFF6600,34)
     verify("RGB plus an absolute stepped dimmer",sample.targets(rgb)==listOf(Target(rgb=0xFF6600),Target(brightness=30)))
     verify("RGB-only lamp uses scaled channels",sample.targets(rgb.copy(dimmer=null)).single().rgb==0x572300)
     verify("HSV sends colour and V together",sample.targets(d).single().action(d).getAsJsonObject("state")
         .getAsJsonObject("value").get("v").asInt==34)
+    verify("HSV value requires an HSV colour command",listOf(
+        Target(rgb=0xFF7700,hsvLevel=40) to rgb,Target(on=true,hsvLevel=40) to d,
+        Target(rgb=0xFF7700,hsvLevel=0) to d,Target(rgb=0xFF7700,preserveLevel=true,hsvLevel=40) to d
+    ).all{(goal,device)->runCatching{goal.checkFor(device,device.readAt)}.exceptionOrNull() is Problem})
     verify("frame rejects off, white and non-light devices",
         listOf(d.copy(power=false),d.copy(tone=LightTone(whites=2700..6500)),d.copy(type="devices.types.socket"))
             .all{runCatching{sample.targets(it)}.isFailure})
@@ -63,6 +89,8 @@ private fun practiceEffect(folder:File,verify:(String,Boolean)->Unit){
             now+=1_200_000_000L
             checkNotNull(host.queue.poll(4,TimeUnit.SECONDS)).invoke()
         }
+        verify("playback slows down after delayed ticks",hub.effectPreview(ids.first())==
+            fire.frame(8*fire.intervalMs/1000.0,0,LightFrame.from(before.getValue(ids.first()))))
         render()
         check(ImageIO.write(panel.render(),"png",File(folder,"radial_fire.png")))
         verify("only chandelier lamps changed in simulation",ids.all{hub.data[it]?.tone?.rgb!=null} &&

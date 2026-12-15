@@ -697,7 +697,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         if(lamps.isEmpty() || lamps.map{it.id}!=expected)return false
         val run=Playback(effect,s,ids.toList(),matchingGroup(ids),lightsOnly,lamps,panel.clock())
         playback=run
-        scheduleFrame(run,if(simulation)100 else 750)
+        scheduleFrame(run,if(simulation)100 else effect.intervalMs)
         paint()
         return true
     }
@@ -730,8 +730,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             stopEffect("Эффект остановлен · проверьте лампы");return
         }
         val tick=panel.clock()
-        // Slow the fade on a delayed connection rather than jumping ahead.
-        run.seconds+=((tick-run.lastTick)/1e9).coerceIn(0.0,1.25)
+        run.seconds+=run.effect.advanceSeconds(tick-run.lastTick)
         run.lastTick=tick
         val frames=run.initial.mapIndexed{i,start->run.effect.frame(run.seconds,i,start)}
         if(simulation){
@@ -739,7 +738,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             run.frames=frames
             scheduleFrame(run,100);paint();return
         }
-        val interval=maxOf(750L,traffic.writeGap*3)
+        val interval=maxOf(run.effect.intervalMs,traffic.writeGap*3)
         if(run.frames==frames){scheduleFrame(run,interval);return}
         worker.execute{
             if(playback!==run || !active || closed)return@execute

@@ -80,7 +80,7 @@ fun commonWhites(lamps:List<Thing>):IntRange?{
 // wire representation for every lamp in a chandelier.
 data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=null,
                   val kelvin:Int?=null,val heat:Double?=null,val scene:String?=null,
-                  val preserveLevel:Boolean=false) {
+                  val preserveLevel:Boolean=false,val hsvLevel:Int?=null) {
     // Keep 100 °C as the expected result, but start a normal boil with just
     // the power command. A numeric setpoint can select the keep-warm mode.
     val boil get()=heat==100.0
@@ -96,6 +96,8 @@ data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=nul
             throw Problem("Яркость вне диапазона")
         if(rgb!=null && (d.kind!=Kind.LIGHT || !d.tone.colored || rgb !in 0..0xffffff))
             throw Problem("Цвет не поддерживается")
+        if(hsvLevel!=null && (rgb==null || d.tone.model!="hsv" || preserveLevel || hsvLevel !in 1..100))
+            throw Problem("Некорректная яркость HSV")
         if(kelvin!=null && (d.kind!=Kind.LIGHT || d.tone.whites?.contains(kelvin)!=true))
             throw Problem("Температура света вне диапазона")
         if(heat!=null && (d.kind!=Kind.KETTLE || d.heat?.accepts(heat)!=true || !d.canPower || d.power==null))
@@ -133,7 +135,8 @@ data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=nul
                 }
                 rgb!=null && d.tone.model=="hsv" -> add("value",rgbToHsv(rgb).apply{
                     // A fixed shade must not raise an HSV lamp from its current level to 100%.
-                    if(preserveLevel) (d.tone.hsvLevel?:d.dimmer?.level)?.takeIf{it in 0..100}?.let{addProperty("v",it)}
+                    if(hsvLevel!=null)addProperty("v",hsvLevel)
+                    else if(preserveLevel) (d.tone.hsvLevel?:d.dimmer?.level)?.takeIf{it in 0..100}?.let{addProperty("v",it)}
                 })
                 rgb!=null -> addProperty("value",rgb)
                 else -> {
@@ -154,9 +157,10 @@ data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=nul
         brightness!=null -> d.dimmer?.level==brightness
         kelvin!=null -> d.tone.kelvin==kelvin
         rgb!=null -> d.tone.rgb?.let{seen->
-            val expected=if(preserveLevel && d.tone.model=="hsv" && d.tone.hsvLevel!=null){
+            val level=hsvLevel?:d.tone.hsvLevel?.takeIf{preserveLevel}
+            val expected=if(d.tone.model=="hsv" && level!=null){
                 val hsv=rgbToHsv(rgb)
-                hsvToRgb(hsv.get("h").asDouble,hsv.get("s").asDouble,d.tone.hsvLevel.toDouble())?:rgb
+                hsvToRgb(hsv.get("h").asDouble,hsv.get("s").asDouble,level.toDouble())?:rgb
             }else rgb
             listOf(0,8,16).all{shift->abs(((seen shr shift) and 255)-((expected shr shift) and 255))<=4}
         }==true
