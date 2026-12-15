@@ -177,5 +177,6 @@ fun main(args:Array<String>){
     timingTests(::verify)
     trafficTests(::verify)
     parallelTests(::verify)
+    groupLatencyTest(::verify)
     println("$tests checks passed")
 }

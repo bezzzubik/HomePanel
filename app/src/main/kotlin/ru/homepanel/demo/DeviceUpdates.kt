@@ -22,9 +22,10 @@ class DeviceUpdates(private val clock:()->Long) {
         ids.forEach{pending.remove(it);due.remove(it)}
         if(ids.any{batch?.ids?.contains(it)==true})batch=null
     }
-    fun progress(ids:Collection<String>):String?{
+    fun progress(ids:Collection<String>,compact:Boolean=false):String?{
         val group=batch?:return null
         if(group.elapsed!=null || ids.size!=group.ids.size || !group.ids.containsAll(ids))return null
+        if(compact)return group.confirmed.size.toString()+"/"+group.ids.size+" готово"
         return "Подтверждено "+group.confirmed.size+" из "+group.ids.size
     }
     fun groupTiming():String?{
@@ -89,6 +90,12 @@ class DeviceUpdates(private val clock:()->Long) {
             if(item.online==true)expectation.reportedHeat=item.heat?.setting
             if(state(item.id)==ChangeState.WAITING)due.add(item.id)
         }
+    }
+    // A throttled write may have been rejected. After the pause, read
+    // the real values once without waiting for a target that may never arrive.
+    fun reconcileAfterPause(){
+        due.addAll(pending.keys)
+        pending.clear();held=emptySet();batch=null
     }
     fun nextRead()=due.firstOrNull()
     fun dueIds()=due.toList()

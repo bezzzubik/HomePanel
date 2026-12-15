@@ -229,7 +229,7 @@ class Radial(private val panel:Panel) {
         if(waiting && !lightDial){info("Ждём ответ устройства");return}
         if(!controllable){info("Обновите данные и проверьте доступ");return}
         if(panel.live){
-            if(hub?.radialAllowed(activeIds,lightsOnly)!=true){info("Дождитесь ответа на команду");return}
+            if(hub?.radialAllowed(activeIds,lightsOnly,adjust=goal.adjustment)!=true){info("Дождитесь ответа на команду");return}
             hub?.radialSend(activeIds,goal,lightsOnly,dragging && lightDial)
         }else{
             val d=device
@@ -454,6 +454,7 @@ class Radial(private val panel:Panel) {
     }
     private fun Paintboard.lightStatus(x:Double){
         val note=when{
+            hub?.coolingDown==true -> "Пауза Яндекса"
             dragging -> "Настраиваю…"
             partial -> availability
             progress!=null -> progress.orEmpty()
@@ -557,6 +558,7 @@ class Radial(private val panel:Panel) {
             else if(mode==Page.ACTIONS){
                 ring(actions(),false)
                 val note=when{
+                    hub?.coolingDown==true -> "Пауза Яндекса"
                     progress!=null -> progress.orEmpty()
                     waiting -> "Ждём ответ устройства"
                     state==ChangeState.LATE -> hub?.updates?.heatWarning(selected.id)?:"Нет подтверждения"

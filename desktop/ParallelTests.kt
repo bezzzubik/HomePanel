@@ -150,7 +150,59 @@ fun parallelTests(verify:(String,Boolean)->Unit){
         host.choices.add(4);hub.menu()
         verify("HTTP 429 suspends commands and reads and displays a cooldown",
             !hub.radialAllowed(ids) && "Пауза Яндекса" in host.message && wire.writes.size==4 && wire.reads.size==6)
+        now+=90_000_000_000L
+        verify("a rejected target cannot lock the group after a pause",
+            hub.updates.state(ids)==ChangeState.READY && hub.updates.dueIds().toSet()==ids.toSet())
     }finally{
         wire.slow.countDown();wire.three.countDown();hub.close()
     }
+}
+
+// Report the timing but assert the behavior, not a wall-clock cutoff on shared CI.
+fun groupLatencyTest(verify:(String,Boolean)->Unit){
+    val wire=ChandelierWire()
+    val delay=java.util.concurrent.atomic.AtomicBoolean(false)
+    val transport=Wire{url,token,body->
+        if(delay.get())Thread.sleep(300)
+        wire.send(url,token,body)
+    }
+    val host=TestPlatform().apply{access=Session("test-local",true,0L)}
+    val panel=Panel(Plan(),host){}
+    val hub=Hub(panel,host,Yandex(transport))
+    try{
+        hub.start()
+        host.waitFor{hub.data.size==5 && hub.data.values.all{it.online==true}}
+        panel.change(panel.plan.grouped(null,"Люстра",wire.ids)!!)
+        wire.reads.clear()
+        delay.set(true)
+        // Reproduce the 0.4.3 request order against the same fake transport.
+        val before=hub.data.values.toList()
+        val baseline=Yandex(transport)
+        val session=requireNotNull(host.access)
+        val oldStart=System.nanoTime()
+        baseline.groupPower(session,before,Target(on=false))
+        before.forEachIndexed{i,d->
+            if(i!=0)Thread.sleep(310)
+            check(baseline.detail(session,d).power==false)
+        }
+        println("BENCH 0.4.3 sequential reference (ms) "+(System.nanoTime()-oldStart)/1_000_000L)
+        wire.reads.clear();wire.writes.clear()
+        val start=System.nanoTime()
+        hub.radialSend(wire.ids,Target(on=true))
+        host.waitFor{!hub.syncing && hub.data.values.all{it.power==true}}
+        val elapsed=(System.nanoTime()-start)/1_000_000L
+        println("BENCH 5 lamps, 300 ms per request, power to confirmed (ms) $elapsed")
+        verify("group confirmed on delayed network",wire.writes.single()==wire.ids &&
+            wire.reads.size==5 && hub.updates.state(wire.ids)==ChangeState.READY)
+        wire.reads.clear();wire.writes.clear()
+        val gesture=System.nanoTime()
+        for(level in 10..90 step 10)hub.radialSend(wire.ids,Target(brightness=level),drag=true)
+        hub.endLightGesture()
+        host.waitFor{!hub.syncing && hub.data.values.all{it.dimmer?.level==90}}
+        println("BENCH 5 lamps, 9 immediate samples, 300 ms per request, release to confirmed (ms) "+
+            (System.nanoTime()-gesture)/1_000_000L)
+        verify("slow writes coalesce to first and final samples for all five lamps",
+            wire.writes.size==2 && wire.writes.all{it==wire.ids} && wire.reads.size==5 &&
+            hub.updates.state(wire.ids)==ChangeState.READY)
+    }finally{hub.close()}
 }

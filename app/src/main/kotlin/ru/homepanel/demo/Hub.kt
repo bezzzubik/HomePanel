@@ -62,6 +62,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
     val data=linkedMapOf<String,Thing>()
     val activeHome get()=current?.id.orEmpty()
     val writable get()=session?.write==true
+    val coolingDown get()=traffic.cooldown>0
     val title get()=current?.name?:"Мой дом"
     var status="Деморежим"
         private set
@@ -127,6 +128,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             if(onMap){status=msg;paint()}else host.notice(msg)
             return
         }
+        if(e is Problem && e.status==429)updates.reconcileAfterPause()
         status=msg
         if(notify)host.notice(msg)
         paint()
@@ -437,7 +439,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         val members=g.ids.mapNotNull{data[it]}
         val online=availableLamps(members).filter{it.online==true && it.error.isEmpty() && (simulation || it.fresh(now()))}
         if(online.size<g.ids.size || online.any{it.power==null})
-            return online.size.toString()+"/"+g.ids.size+" дост."
+            return "Доступно "+online.size+"/"+g.ids.size
         val on=online.count{it.power==true}
         return if(on==0)"Выкл." else "$on из "+g.ids.size
     }
@@ -624,7 +626,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             updates.state(it.id)!=ChangeState.LATE}
     }
     private fun checking(items:List<Thing>)=items.any{it.id in checking && updates.state(it.id)!=ChangeState.LATE}
-    fun radialAllowed(ids:List<String>,lightsOnly:Boolean=false,display:Boolean=false):Boolean {
+    fun radialAllowed(ids:List<String>,lightsOnly:Boolean=false,display:Boolean=false,adjust:Boolean=false):Boolean {
         val s=session?:return false
         val time=now()
         if(!s.write || (!display && pending && !lighting) || traffic.cooldown>0 || s.expired(time))return false
@@ -632,7 +634,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         val all=selectedItems(ids,lightsOnly)
         if(lightsOnly && all.size<2)return false
         val items=availableLamps(all)
-        return items.isNotEmpty() && (display || !checking(items)) &&
+        return items.isNotEmpty() && (display || adjust || !checking(items)) &&
             items.all{it.online==true && it.error.isEmpty() && (simulation || it.fresh(time))}
     }
     fun radialSend(ids:List<String>,target:Target,lightsOnly:Boolean=false,drag:Boolean=false){
@@ -731,7 +733,8 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             if(onMap){status=message;paint()}else host.notice(message)
         }
         if(!selectionValid(ids,group)){feedback("Выберите устройство или группу заново");return}
-        if((pending && !(lighting && target?.adjustment==true)) || traffic.cooldown>0){feedback("Подождите завершения запроса");return}
+        if(coolingDown){feedback("Пауза Яндекса. Опрос продолжится автоматически");return}
+        if(pending && !(lighting && target?.adjustment==true)){feedback("Подождите завершения запроса");return}
         if(s.expired(now())){feedback("Войдите в Яндекс заново");return}
         if(simulation)syncPractice()
         val all=selectedItems(ids,lightsOnly)
@@ -740,7 +743,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         }
         val items=if(target==null)all else availableLamps(all)
         if(items.isEmpty()){feedback("Нет доступных ламп. Обновите группу");return}
-        if(target!=null && checking(items)){feedback("Подождите подтверждения");return}
+        if(target!=null && !target.adjustment && checking(items)){feedback("Подождите подтверждения");return}
         if(target!=null){
             if(!s.write){feedback("Разрешён только просмотр");return}
             if(group!=null){
