@@ -168,6 +168,7 @@ fun main(args:Array<String>){
     }
     wallTests(::verify)
     releaseTests(folder,::verify)
+    updateTests(folder,::verify)
     integrationTests(folder,::verify)
     capabilityTests(::verify)
     groupTests(::verify)

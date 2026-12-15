@@ -2,7 +2,8 @@
     <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
-    <application android:allowBackup="false" android:usesCleartextTraffic="false" android:label="Мой дом" android:icon="@drawable/home"
+    <application android:allowBackup="false" android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config" android:label="Мой дом" android:icon="@drawable/home"
         android:theme="@android:style/Theme.Material.Light.NoActionBar.Fullscreen" android:supportsRtl="true">
         <activity android:name=".MainActivity" android:launchMode="singleTask" android:screenOrientation="sensorLandscape" android:exported="true">
             <intent-filter>

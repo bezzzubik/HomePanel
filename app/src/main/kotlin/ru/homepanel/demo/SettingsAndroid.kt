@@ -99,7 +99,7 @@ class PanelSettings(private val a:MainActivity) {
         val wait=if(delta in 0L until every) every-delta else if(busy) 60000L else every
         handler.postDelayed(tick,wait)
     }
-    private fun <T> task(manual:Boolean,job:()->T,done:(T)->Unit) {
+    private fun <T> task(manual:Boolean,job:()->T,errorTitle:String?=null,done:(T)->Unit) {
         if(busy){if(manual)a.notice("Дождитесь окончания операции");return}
         busy=true
         worker.execute{
@@ -108,11 +108,23 @@ class PanelSettings(private val a:MainActivity) {
                 busy=false
                 if(!visible || a.isFinishing || a.isDestroyed)return@runOnUiThread
                 result.onSuccess(done).onFailure{
-                    if(manual)a.notice(when(it){
-                        is java.io.FileNotFoundException -> "Файл не найден. Возможно, релиз ещё не опубликован."
-                        is java.io.IOException -> "Не удалось прочитать файл. Проверьте сеть или доступ."
-                        else -> "Проверка файла не пройдена. Ничего не установлено."
-                    })
+                    if(!manual)return@onFailure
+                    if(errorTitle==null){
+                        a.notice(when(it){
+                            is java.io.FileNotFoundException -> "Выбранный файл не найден."
+                            is java.io.IOException -> "Не удалось прочитать файл планировки. Проверьте доступ."
+                            else -> "Проверка файла планировки не пройдена."
+                        })
+                    }else{
+                        val message=when(it){
+                            is UpdateFailure -> it.detail
+                            is java.io.IOException -> "Не удалось сохранить файл. Проверьте свободное место."
+                            is InterruptedException -> "Загрузка прервана."
+                            else -> "Проверка данных обновления не пройдена."
+                        }
+                        AlertDialog.Builder(a).setTitle(errorTitle).setMessage(message)
+                            .setPositiveButton("Понятно",null).show()
+                    }
                 }
             }
         }
@@ -142,7 +154,7 @@ class PanelSettings(private val a:MainActivity) {
         if(busy){if(manual)a.notice("Идёт проверка");return}
         prefs.edit().putLong("lastCheck",System.currentTimeMillis()).apply()
         if(manual)a.notice("Проверяю GitHub Releases…")
-        task(manual,{ReleaseFeed.latest()}) { r->
+        task(manual,{ReleaseFeed.latest()},"Не удалось проверить обновления") { r->
             if(r.code<=installed.versionCode) {if(manual)a.notice("Установлена актуальная версия")}
             else if(manual || (automatic && a.hasWindowFocus())) {
                 AlertDialog.Builder(a).setTitle("Доступна версия "+r.version)
@@ -163,15 +175,19 @@ class PanelSettings(private val a:MainActivity) {
             val temp=File.createTempFile("update-",".apk",a.cacheDir)
             try {
                 ReleaseFeed.download(r,temp)
-                val p=requireNotNull(a.packageManager.getPackageArchiveInfo(temp.path,PackageManager.GET_SIGNATURES))
-                require(p.packageName==a.packageName && p.versionName==r.version &&
-                    p.versionCode==r.code && p.versionCode>installed.versionCode)
-                val before=requireNotNull(installed.signatures)
-                val after=requireNotNull(p.signatures)
-                require(before.size==1 && after.size==1 && before[0]==after[0])
-                check(temp.renameTo(File(a.cacheDir,"HomePanel.apk")))
+                val p=a.packageManager.getPackageArchiveInfo(temp.path,PackageManager.GET_SIGNATURES)
+                    ?:throw UpdateFailure("Android не смог прочитать загруженный APK.")
+                if(p.packageName!=a.packageName || p.versionName!=r.version ||
+                    p.versionCode!=r.code || p.versionCode<=installed.versionCode)
+                    throw UpdateFailure("Имя пакета или версия APK не совпадает с данными обновления.")
+                val before=installed.signatures?.singleOrNull()
+                val after=p.signatures?.singleOrNull()
+                if(before==null || before!=after)
+                    throw UpdateFailure("Сертификат подписи APK отличается от установленного приложения.")
+                if(!temp.renameTo(File(a.cacheDir,"HomePanel.apk")))
+                    throw UpdateFailure("Не удалось сохранить проверенный APK. Проверьте свободное место.")
             } finally { temp.delete() }
-        }){
+        },"Не удалось подготовить обновление"){
             runCatching{a.startActivity(Intent(Intent.ACTION_VIEW)
                 .setDataAndType(UpdateProvider.apkUri,UpdateProvider.mime)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))}
