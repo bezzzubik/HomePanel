@@ -75,11 +75,11 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         ticket++;timer?.cancel(false);syncing=false;pending=false;checking.clear()
         resetLights()
     }
-    fun close(){closed=true;cancelWork();updates.clear();worker.shutdownNow();readers.shutdownNow();session=null;waiting=null}
+    fun close(){closed=true;stopEffect();cancelWork();updates.clear();worker.shutdownNow();readers.shutdownNow();session=null;waiting=null}
     fun visible(isVisible:Boolean) {
         if(closed)return
         active=isVisible;timer?.cancel(false)
-        if(!active){trackingSlider=false;if(lighting || syncing)cancelWork()}
+        if(!active){stopEffect();trackingSlider=false;if(lighting || syncing)cancelWork()}
         if(active && simulation){syncPractice();return}
         if(active && session!=null && !pending && !syncing)schedule(400)
     }
@@ -128,6 +128,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             if(onMap){status=msg;paint()}else host.notice(msg)
             return
         }
+        if(e is Problem && e.status in listOf(403,429))stopEffect()
         if(e is Problem && e.status==429)updates.reconcileAfterPause()
         status=msg
         if(notify)host.notice(msg)
@@ -135,7 +136,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         if(session!=null)schedule(if(traffic.cooldown>0)traffic.cooldown+100 else 30_000)
     }
     private fun logout(notify:Boolean=true) {
-        cancelWork();updates.clear();traffic.reset();current=null;data.clear();homes=emptyList();session=null;waiting=null
+        stopEffect();cancelWork();updates.clear();traffic.reset();current=null;data.clear();homes=emptyList();session=null;waiting=null
         if(!simulation)runCatching{host.persist(null)}.onFailure{if(notify)host.notice("Не удалось удалить доступ. Отзовите его в Яндекс ID.")}
         simulation=false;status="Деморежим";panel.display(null);paint()
     }
@@ -197,7 +198,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         host.code(login.url){raw->
             if(waiting!==login || closed || pending)return@code
             val code=try{confirmationCode(raw)}catch(e:Problem){host.notice(e.reason);return@code}
-            cancelWork();pending=true;status="Вход в Яндекс…";paint()
+            stopEffect();cancelWork();pending=true;status="Вход в Яндекс…";paint()
             task({api.exchange(login,code)},{s->
                 pending=false;waiting=null
                 runCatching{host.persist(s)}.onFailure{
@@ -277,7 +278,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         cancelWork()
         if(h.devices.size>1024){failed(Problem("Более 1024 устройств в одном доме"),true);return}
         val same=current?.id==h.id
-        if(!same)updates.clear() else updates.forget(data.keys-h.devices.map{it.id}.toSet())
+        if(!same){stopEffect();updates.clear()} else updates.forget(data.keys-h.devices.map{it.id}.toSet())
         val prev=if(same)data.toMap() else emptyMap()
         val base=if(same)panel.plan else host.readPlan(h.id)?:panel.template
         val layout=base.link(h.devices)
@@ -400,7 +401,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 failed>0->"Нет данных · $failed"
                 else->"Обновлено "+whenText(lastPass).takeLast(8)
             }
-            cursor=0;schedule(30_000)
+            cursor=0;schedule(if(updates.nextRead()!=null)400 else 30_000)
         }else {status="Обновление · $cursor из "+data.size;schedule(930)}
         paint()
     }
@@ -603,6 +604,19 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 }
             }
         }
+        val effect=LightEffect.SLOW_FIRE
+        val available=effectLamps(ids,false).map{it.id}
+        if(effectOn(ids)){
+            option("Остановить · "+effect.title){if(effectOn(ids))stopEffect()}
+        }else if(enabled && available.isNotEmpty()){
+            option(effect.title+" · "+lampCount(available.size)){
+                host.confirm("Запустить эффект «"+effect.title+"» для «"+name+"»?\n"+
+                    "Участвуют включённые цветные лампы · "+available.size+". Эффект работает, пока панель открыта."){
+                    if(!valid() || !startEffect(ids,false,available,effect))
+                        host.notice(if(playing!=null)"Сначала остановите текущий эффект" else "Обновите данные и выберите лампы заново")
+                }
+            }
+        }
         host.menu(name,body,options){i->if(valid())run.getOrNull(i)?.invoke()}
     }
     // The map and the detail card share dispatch and validation. A radial
@@ -652,6 +666,103 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         val selection=ids.toList()
         request(selection,if(selection.size>1)matchingGroup(selection) else null,null,onMap=true,lightsOnly=lightsOnly)
     }
+    // The effect shares the command executor, but never holds pending or
+    // cancels inventory reads. Schedule just one frame after each response.
+    private class Playback(val effect:LightEffect,val session:Session,val ids:List<String>,
+        val group:LampGroup?,val only:Boolean,lamps:List<Thing>,var lastTick:Long){
+        val keys=lamps.map{it.id}
+        val initial=lamps.map{LightFrame.from(it)}
+        var seconds=0.0
+        var timer:ScheduledFuture<*>?=null
+        var frames=emptyList<LightFrame>()
+    }
+    @Volatile private var playback:Playback?=null
+    val playing get()=playback?.effect
+    fun effectOn(ids:List<String>)=playback?.keys?.any{it in ids}==true
+    fun effectPreview(id:String):LightFrame?{
+        val run=playback?:return null
+        return run.frames.getOrNull(run.keys.indexOf(id))
+    }
+    fun effectLamps(ids:List<String>,lightsOnly:Boolean):List<Thing>{
+        val lamps=selectedItems(ids,lightsOnly)
+        if(lamps.any{it.kind!=Kind.LIGHT} || lightsOnly && lamps.size<2)return emptyList()
+        val time=now()
+        return lamps.filter{it.supportsEffect && it.power==true && it.online==true &&
+            it.error.isEmpty() && (simulation || it.fresh(time)) && updates.state(it.id)==ChangeState.READY}
+    }
+    fun startEffect(ids:List<String>,lightsOnly:Boolean,expected:List<String>,effect:LightEffect):Boolean{
+        val s=session?:return false
+        if(playing!=null || pending || !radialAllowed(ids,lightsOnly))return false
+        val lamps=effectLamps(ids,lightsOnly)
+        if(lamps.isEmpty() || lamps.map{it.id}!=expected)return false
+        val run=Playback(effect,s,ids.toList(),matchingGroup(ids),lightsOnly,lamps,panel.clock())
+        playback=run
+        scheduleFrame(run,if(simulation)100 else 750)
+        paint()
+        return true
+    }
+    fun stopEffect(reason:String?=null){
+        val run=playback?:return
+        playback=null
+        run.timer?.cancel(false)
+        if(!simulation && !closed && run.session===session){
+            updates.recheck(run.keys)
+            if(!pending && !syncing)schedule(400)
+        }
+        status=reason?:if(simulation)"Учебные данные · без сети" else "Эффект остановлен"
+        paint()
+        if(reason!=null && active && !closed)host.notice(reason)
+    }
+    private fun scheduleFrame(run:Playback,delay:Long){
+        run.timer=worker.schedule({host.ui{
+            if(playback===run)playFrame(run)
+        }},delay,TimeUnit.MILLISECONDS)
+    }
+    private fun playFrame(run:Playback){
+        val s=run.session
+        if(s!==session || s.expired(now()) || !selectionValid(run.ids,run.group) || coolingDown){
+            stopEffect("Эффект остановлен · проверьте доступ");return
+        }
+        if(pending){scheduleFrame(run,400);return}
+        // Never add a newly reachable or newly switched-on lamp mid-effect.
+        val lamps=effectLamps(run.ids,run.only).filter{it.id in run.keys}
+        if(lamps.map{it.id}!=run.keys){
+            stopEffect("Эффект остановлен · проверьте лампы");return
+        }
+        val tick=panel.clock()
+        // Slow the fade on a delayed connection rather than jumping ahead.
+        run.seconds+=((tick-run.lastTick)/1e9).coerceIn(0.0,1.25)
+        run.lastTick=tick
+        val frames=run.initial.mapIndexed{i,start->run.effect.frame(run.seconds,i,start)}
+        if(simulation){
+            lamps.forEachIndexed{i,d->data[d.id]=frames[i].simulateOn(d,now())}
+            run.frames=frames
+            scheduleFrame(run,100);paint();return
+        }
+        val interval=maxOf(750L,traffic.writeGap*3)
+        if(run.frames==frames){scheduleFrame(run,interval);return}
+        worker.execute{
+            if(playback!==run || !active || closed)return@execute
+            val result=runCatching{api.effect(s,lamps,frames)}
+            host.ui{
+                if(playback!==run)return@ui
+                result.fold({accepted->
+                    if(accepted.size!=lamps.size){
+                        stopEffect("Эффект остановлен · нет подтверждения")
+                    }else{
+                        run.frames=frames
+                        val elapsed=(panel.clock()-tick)/1_000_000L
+                        scheduleFrame(run,(interval-elapsed).coerceAtLeast(150))
+                        paint()
+                    }
+                },{e->
+                    stopEffect("Эффект остановлен · "+error(e))
+                    if(e is Problem && e.status==401)failed(e,false,true)
+                })
+            }
+        }
+    }
+
     // A single serialized writer per panel. The newest sample supersedes
     // earlier unsent samples for the same lamps and control.
     private data class LightWrite(val ids:List<String>,val group:LampGroup?,val only:Boolean,
@@ -762,6 +873,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 if(!ok){feedback("Управляйте устройствами по отдельности");return}
             }
             try{items.forEach{target.checkFor(it,now())}}catch(e:Problem){feedback(e.reason);return}
+            if(effectOn(items.map{it.id}))stopEffect()
         }
         if(simulation){
             for(item in items)data[item.id]=simulate(item,target,now())

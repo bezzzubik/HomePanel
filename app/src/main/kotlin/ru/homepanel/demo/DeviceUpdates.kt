@@ -100,6 +100,8 @@ class DeviceUpdates(private val clock:()->Long) {
         due.addAll(pending.keys)
         pending.clear();held=emptySet();batch=null
     }
+    // Stopping a local effect needs one read, without a goal to retry.
+    fun recheck(ids:Collection<String>){due.addAll(ids)}
     fun nextRead()=due.firstOrNull()
     fun dueIds()=due.toList()
     val repaintAfter:Long? get(){

@@ -14,10 +14,6 @@ private fun dir(angle:Double):Pt{
     val a=angle*PI/180
     return Pt(cos(a),sin(a))
 }
-private fun interpolate(a:Int,b:Int,t:Double):Int{
-    fun c(s:Int)=(((a shr s) and 255)*(1-t)+((b shr s) and 255)*t).roundToInt()
-    return (c(16) shl 16) or (c(8) shl 8) or c(0)
-}
 private fun Paintboard.arcBand(origin:Pt,r:Double,start:Double,extent:Double,w:Double,a:Int,b:Int=a){
     if(extent<.01)return
     val n=ceil(extent/4).toInt()
@@ -27,7 +23,7 @@ private fun Paintboard.arcBand(origin:Pt,r:Double,start:Double,extent:Double,w:D
         line(p,q,if(a==b)a else interpolate(a,b,t),w);p=q
     }
 }
-private enum class Page { ACTIONS, MEMBERS, BRIGHT, WHITE_TEMP, HEAT, COLOR, PRESETS, POWER, DETAILS }
+private enum class Page { ACTIONS, MEMBERS, BRIGHT, WHITE_TEMP, HEAT, COLOR, PRESETS, EFFECTS, POWER, DETAILS }
 private data class Petal(val id:String,val name:String,val icon:String,
     val fill:Int=MINT,val ink:Int=TEAL,val chip:Int?=null,val action:()->Unit)
 private data class Touch(val id:String,val pos:Pt,val radius:Double,val box:Box?=null,val action:()->Unit){
@@ -52,6 +48,8 @@ class Radial(private val panel:Panel) {
     private var dragging=false
     private var first=Pt(.0,.0)
     private var mode=Page.ACTIONS
+    private val playingHere get()=panel.live && hub?.effectOn(activeIds)==true
+    val previewing get()=open && mode==Page.EFFECTS && !playingHere
     private var member:String?=null
     private var group:LampGroup?=null
     private var history:History?=null
@@ -301,6 +299,10 @@ class Radial(private val panel:Panel) {
             }
             if(lightPresets(lamps).isNotEmpty())petals+=Petal("presets","Пресеты","preset",0xEBE6FC,0x664A9D){switch(Page.PRESETS)}
         }
+        if(panel.live && lamps.all{it.kind==Kind.LIGHT} && (playingHere || enabled && lamps.any{it.supportsEffect})){
+            petals+=Petal("effects",if(playingHere)"Огонь" else "Эффекты","fire",
+                if(playingHere)0xAF421C else PEACH,if(playingHere)WHITE else COPPER){switch(Page.EFFECTS)}
+        }
         if(d.kind==Kind.KETTLE && !forGroup){
             if(enabled && d.canPower && d.power!=null && !d.heatBlocked)d.heat?.let{heat->
                 petals+=Petal("heat","Нагреть до…","heat",PEACH,COPPER){choose(Page.HEAT,heat.levels(),heat.setting)}
@@ -367,7 +369,7 @@ class Radial(private val panel:Panel) {
             val r=(if(pressed?.id==petal.id)23.5 else 27.5)*scale
             if(r<3.0)continue
             circle(pos+Pt(0.0,3.0),r+3,0x180C4735)
-            val busy=!members && waiting && petal.id in listOf("power","allOn","heat","presets") &&
+            val busy=!members && waiting && petal.id in listOf("power","allOn","heat","presets","effects") &&
                 !(petal.id=="power" && canStopKettle)
             circle(pos,r+3.0,WHITE);circle(pos,r,if(busy)FAINT else petal.fill)
             if(petal.icon=="palette"){
@@ -505,6 +507,47 @@ class Radial(private val panel:Panel) {
         text(if(count>1)"Страница "+(page+1)+" из "+count else "Выберите свет",center+Pt(.0,142.0),15.0,GRAY,false,.5)
         pager(presets.size,chunk,page){page=it}
     }
+    private fun Paintboard.effects(){
+        val live=hub?:return
+        val effect=LightEffect.SLOW_FIRE
+        val running=playingHere
+        val lampsOn=live.effectLamps(activeIds,lightsOnly).map{it.id}
+        val targets=activeIds.mapNotNull{live.effectPreview(it)}
+        val sample=targets.firstOrNull()?:effect.frame((panel.clock()-created)/1e9)
+        val glow=sample.brightness/100.0
+        fitted(effect.title,center-Pt(.0,149.0),260.0,23.0,INK,true,.5)
+        fitted(label,center-Pt(.0,121.0),252.0,16.0,CAPTION,false,.5)
+        val pos=center-Pt(.0,41.0)
+        val radius=37+glow*13
+        for(i in 5 downTo 1){
+            circle(pos,radius+i*4,interpolate(0xFCFCF9,sample.rgb,(6-i)*.065))
+        }
+        circle(pos,radius,interpolate(0x82240D,sample.rgb,.35+glow*.65))
+        icon("fire",pos,50.0,WHITE,1.45)
+        val stateText=when{
+            !running->"Пример · "+sample.brightness+" %"
+            targets.isEmpty()->"Запуск…"
+            else->"Идёт эффект · "+sample.brightness+" %"
+        }
+        fitted(stateText,center+Pt(.0,40.0),290.0,19.0,COPPER,true,.5)
+        val hint=when{
+            running->"При остановке свет сохранится"
+            live.playing!=null->"Уже запущен на другом светильнике"
+            !controllable || waiting->"Проверьте доступ и состояние"
+            lampsOn.isEmpty()->"Включите цветные лампы"
+            else->"Выбрано · "+lampCount(lampsOn.size)
+        }
+        fitted(hint,center+Pt(.0,69.0),300.0,15.5,CAPTION,false,.5)
+        when{
+            running->pill("stopEffect","Остановить",.0,113.0,197.0){if(playingHere)live.stopEffect()}
+            live.playing!=null->pill("stopOther","Остановить там",.0,113.0,206.0,false){live.stopEffect()}
+            lampsOn.isEmpty() || waiting || !controllable->pill("backEffect","Назад",.0,113.0,158.0,false){back()}
+            else->pill("startEffect","Запустить",.0,113.0,197.0){
+                if(!live.startEffect(activeIds,lightsOnly,lampsOn,effect))info("Проверьте доступность ламп")
+            }
+        }
+        fitted("Пока панель открыта",center+Pt(.0,157.0),202.0,14.0,GRAY,false,.5)
+    }
     private fun Paintboard.details(){
         val d=selected
         val facts=mutableListOf<Pair<String,String>>()
@@ -573,6 +616,7 @@ class Radial(private val panel:Panel) {
                     state==ChangeState.LATE -> hub?.updates?.heatWarning(selected.id)?:"Нет подтверждения"
                     panel.live && hub?.writable==false -> "Только просмотр"
                     !forGroup && selected.online==false -> "Вне сети"
+                    playingHere -> hub?.playing?.title.orEmpty()
                     !controllable -> "Обновите данные"
                     partial->availability
                     lightsOnly->lampCount(lamps.size)
@@ -587,6 +631,7 @@ class Radial(private val panel:Panel) {
                 Page.BRIGHT,Page.WHITE_TEMP,Page.HEAT->scalar()
                 Page.COLOR->colors()
                 Page.PRESETS->scenes()
+                Page.EFFECTS->effects()
                 Page.DETAILS->details()
                 Page.POWER->confirmPanel()
                 else->Unit

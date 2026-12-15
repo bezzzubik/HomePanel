@@ -86,6 +86,7 @@ class WindowPanel(private val file:File):JPanel(),Platform {
         }.onFailure {notice("Не удалось сохранить план. Откройте проект из доступной для записи папки.")}
     }
     private val hub=Hub(controller,this)
+    fun visibleOnDesktop(visible:Boolean)=hub.visible(visible)
     private var clientText=""
     private var homeKey=""
     override fun ui(task:()->Unit){SwingUtilities.invokeLater{task()}}
@@ -296,9 +297,14 @@ class WindowPanel(private val file:File):JPanel(),Platform {
 fun main(){
     SwingUtilities.invokeLater {
         val root=File(WindowPanel::class.java.protectionDomain.codeSource.location.toURI()).parentFile
-        val frame=JFrame("Мой дом · HomePanel 0.4")
+        val frame=JFrame("Мой дом · HomePanel")
         frame.defaultCloseOperation=WindowConstants.EXIT_ON_CLOSE
-        frame.contentPane=WindowPanel(File(root,"preview.dat"))
+        val view=WindowPanel(File(root,"preview.dat"))
+        frame.contentPane=view
+        frame.addWindowListener(object:WindowAdapter(){
+            override fun windowIconified(e:WindowEvent){view.visibleOnDesktop(false)}
+            override fun windowDeiconified(e:WindowEvent){view.visibleOnDesktop(true)}
+        })
         val screen=java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().maximumWindowBounds
         val k=min(1.0,min((screen.width-36)/1280.0,(screen.height-88)/800.0))
         frame.contentPane.preferredSize=Dimension((1280*k).toInt(),(800*k).toInt())
