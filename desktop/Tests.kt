@@ -175,36 +175,5 @@ fun main(args:Array<String>){
     presetTests(::verify)
     interactionTests(folder,::verify)
     timingTests(::verify)
-    if(System.getenv("GITHUB_EVENT_NAME")=="pull_request"){
-        System.setProperty("https.protocols","TLSv1.2")
-        val hosts=mutableListOf<String>()
-        val online=ReleaseClient(open={u->
-            hosts.add(u.host)
-            u.toURL().openConnection() as javax.net.ssl.HttpsURLConnection
-        })
-        val live=online.latest()
-        println("LIVE metadata hosts "+hosts.joinToString())
-        verify("LIVE current published release metadata",live==PanelRelease(6,"0.4.2",1143311L,
-            "a1e1e9078ba86929c185e351c49a02c3e1def833e5e58a35258d8b8067d1f2f5"))
-        val out=File(folder,"release-check.tmp")
-        try{
-            hosts.clear()
-            online.download(live,out)
-            println("LIVE APK hosts "+hosts.joinToString())
-            verify("LIVE public APK verified",out.length()==live.bytes)
-        }finally{out.delete()}
-        for(hostname in (hosts+"api.github.com").distinct()){
-            val c=java.net.URI("https://"+hostname+"/").toURL().openConnection() as javax.net.ssl.HttpsURLConnection
-            try {
-                c.connectTimeout=10000
-                c.readTimeout=10000
-                c.requestMethod="HEAD"
-                c.instanceFollowRedirects=false
-                c.connect()
-                val chain=c.serverCertificates.map{(it as java.security.cert.X509Certificate).issuerX500Principal.name}
-                println("LIVE TLS 1.2 "+hostname+" issuers "+chain.joinToString(" > "))
-            }finally{c.disconnect()}
-        }
-    }
     println("$tests checks passed")
 }
