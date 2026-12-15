@@ -168,11 +168,30 @@ fun main(args:Array<String>){
     }
     wallTests(::verify)
     releaseTests(folder,::verify)
+    updateTests(folder,::verify)
     integrationTests(folder,::verify)
     capabilityTests(::verify)
     groupTests(::verify)
     presetTests(::verify)
     interactionTests(folder,::verify)
     timingTests(::verify)
+    if(System.getenv("GITHUB_EVENT_NAME")=="pull_request"){
+        val hosts=mutableListOf<String>()
+        val online=ReleaseClient(open={u->
+            hosts.add(u.host)
+            u.toURL().openConnection() as javax.net.ssl.HttpsURLConnection
+        })
+        val live=online.latest()
+        println("LIVE metadata hosts "+hosts.joinToString())
+        verify("LIVE current published release metadata",live==PanelRelease(6,"0.4.2",1143311L,
+            "a1e1e9078ba86929c185e351c49a02c3e1def833e5e58a35258d8b8067d1f2f5"))
+        val out=File(folder,"release-check.tmp")
+        try{
+            hosts.clear()
+            online.download(live,out)
+            println("LIVE APK hosts "+hosts.joinToString())
+            verify("LIVE public APK verified",out.length()==live.bytes)
+        }finally{out.delete()}
+    }
     println("$tests checks passed")
 }
