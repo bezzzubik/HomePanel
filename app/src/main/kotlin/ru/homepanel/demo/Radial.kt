@@ -218,7 +218,6 @@ class Radial(private val panel:Panel) {
             else -> return
         }
         if(goal==lastValue)return
-        lastValue=goal
         send(goal)
     }
     private fun send(goal:Target){
@@ -238,7 +237,7 @@ class Radial(private val panel:Panel) {
             if(d.on!=result.power && result.power!=null)
                 panel.change(panel.plan.copy(devices=panel.plan.devices.with(owner,d.copy(on=result.power))))
         }
-        if(lightDial && goal.adjustment)return
+        if(lightDial && goal.adjustment){lastValue=goal;return}
         switch(Page.ACTIONS)
         if(!panel.live || hub?.simulation==true)info("Применено в деморежиме")
     }
@@ -375,8 +374,8 @@ class Radial(private val panel:Panel) {
                 circle(dot,7.5,WHITE);circle(dot,5.5,petal.chip)
             }
             if(scale>.90){
-                val width=when{n==6->82.0;members->91.0;else->100.0}
-                val tag=pos+Pt(.0,40.0)
+                val width=when{n>=6->82.0;members->91.0;else->100.0}
+                val tag=pos+Pt(.0,if(n>=7)35.0 else 40.0)
                 fitted(petal.name,tag,width,14.2,INK,true,.5)
             }
             hit(petal.id,pos,32.0){

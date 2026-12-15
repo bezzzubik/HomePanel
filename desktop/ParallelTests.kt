@@ -175,18 +175,6 @@ fun groupLatencyTest(verify:(String,Boolean)->Unit){
         panel.change(panel.plan.grouped(null,"Люстра",wire.ids)!!)
         wire.reads.clear()
         delay.set(true)
-        // Reproduce the 0.4.3 request order against the same fake transport.
-        val before=hub.data.values.toList()
-        val baseline=Yandex(transport)
-        val session=requireNotNull(host.access)
-        val oldStart=System.nanoTime()
-        baseline.groupPower(session,before,Target(on=false))
-        before.forEachIndexed{i,d->
-            if(i!=0)Thread.sleep(310)
-            check(baseline.detail(session,d).power==false)
-        }
-        println("BENCH 0.4.3 sequential reference (ms) "+(System.nanoTime()-oldStart)/1_000_000L)
-        wire.reads.clear();wire.writes.clear()
         val start=System.nanoTime()
         hub.radialSend(wire.ids,Target(on=true))
         host.waitFor{!hub.syncing && hub.data.values.all{it.power==true}}
