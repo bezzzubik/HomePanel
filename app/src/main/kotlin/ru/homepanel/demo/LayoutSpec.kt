@@ -16,15 +16,16 @@ data class LayoutSpec(
             it.zone in 0..5 && it.u in 0.0..1.0 && it.v in 0.0..1.0 && it.key=="" && it.alias=="" && it.lastZone == -1 })
         require(doors.all {it.width in 35..105 && it.offset in 0.0..1.0 && it.side in 0..3})
         require(axes.all{it in -180..1150} && axes[5]<=1100 && spacing.all{it in 40..400})
-        for(i in 0..9) {
-            val a=i+i/5
-            require(axes[a+1]-axes[a]>=spacing[i])
-        }
         require(areas.size==6 && areas.all { it.size==4 && it.all{v->v in 0..5} && it[0]<it[2] && it[1]<it[3] })
         val boxes=areas.map{(x,y,r,b)->Box(x.toDouble(),y.toDouble(),(r-x).toDouble(),(b-y).toDouble())}
         require(boxes.indices.none{i -> boxes.take(i).any{it.overlaps(boxes[i])}})
         require(lines.size in 5..48 && lines.all { it.size==3 && it[0] in 0..11 && it[1] in 0..4 && it[2] in it[1]+1..5 })
         require(leftDoors.size<=5 && leftDoors.all { it in 1..4 })
+        val geometry=WallGeometry(this)
+        require(geometry.valid(axes))
+        val rects=areas.map{(x,y,r,b)->Box(axes[x].toDouble(),axes[y+6].toDouble(),
+            (axes[r]-axes[x]).toDouble(),(axes[b+6]-axes[y+6]).toDouble())}
+        require(rects.indices.none{i->rects.take(i).any{it.overlaps(rects[i])}})
         return this
     }
 
@@ -56,10 +57,15 @@ data class LayoutSpec(
 
         var active:LayoutSpec = demo
             private set
+        var geometry=WallGeometry(active)
+            private set
         fun parse(json:String):LayoutSpec {
             require(json.length in 2..65536)
             return Gson().fromJson(json,LayoutSpec::class.java).checkLayout()
         }
-        fun activate(profile:LayoutSpec) { active=profile.checkLayout() }
+        fun activate(profile:LayoutSpec) {
+            active=profile.checkLayout()
+            geometry=WallGeometry(active)
+        }
     }
 }
