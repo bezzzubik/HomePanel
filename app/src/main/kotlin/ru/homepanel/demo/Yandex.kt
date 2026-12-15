@@ -56,7 +56,7 @@ class Session(val token:String,val write:Boolean,val expires:Long) {
     fun expired(now:Long)=expires!=0L && now>=expires
 }
 class Problem(val reason:String,val status:Int=0):Exception(reason)
-class Response(val code:Int,val body:String)
+class Response(val code:Int,val body:String,val retryAfter:String?=null)
 fun interface Wire {
     fun send(url:String,token:String?,body:String?):Response
 }
@@ -89,7 +89,7 @@ object Tls:Wire {
                 }
                 buf.toString()
             }?:""
-            return Response(code,result)
+            return Response(code,result,if(code==429)conn.getHeaderField("Retry-After") else null)
         }finally{conn.disconnect()}
     }
 }
@@ -245,6 +245,10 @@ private fun parseThing(raw:JsonObject,base:Thing?,room:String,home:String,now:Lo
 }
 
 class Yandex(private val wire:Wire=Tls,private val clock:()->Long=System::currentTimeMillis) {
+    fun measured(traffic:NetworkTraffic)=Yandex(Wire{url,token,body->
+        if(token==null)wire.send(url,null,body)
+        else traffic.measure(body!=null){wire.send(url,token,body)}
+    },clock)
     private fun call(url:String,session:Session?,post:String?=null):JsonObject{
         if(session?.expired(clock())==true)throw Problem("Войдите в Яндекс заново",401)
         val res=wire.send(url,session?.token,post)

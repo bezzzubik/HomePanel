@@ -12,10 +12,31 @@ class DeviceUpdates(private val clock:()->Long) {
     private val due=linkedSetOf<String>()
     private var held=emptySet<String>()
 
-    fun clear(){pending.clear();due.clear();held=emptySet()}
-    fun forget(ids:Collection<String>){ids.forEach{pending.remove(it);due.remove(it)}}
+    private class Batch(val ids:Set<String>,var start:Long){
+        val confirmed=mutableSetOf<String>()
+        var elapsed:Long?=null
+    }
+    private var batch:Batch?=null
+    fun clear(){pending.clear();due.clear();held=emptySet();batch=null}
+    fun forget(ids:Collection<String>){
+        ids.forEach{pending.remove(it);due.remove(it)}
+        if(ids.any{batch?.ids?.contains(it)==true})batch=null
+    }
+    fun progress(ids:Collection<String>):String?{
+        val group=batch?:return null
+        if(group.elapsed!=null || ids.size!=group.ids.size || !group.ids.containsAll(ids))return null
+        return "Подтверждено "+group.confirmed.size+" из "+group.ids.size
+    }
+    fun groupTiming():String?{
+        val group=batch?:return null
+        val time=group.elapsed?.let{" за $it мс"}.orEmpty()
+        return "Последняя группа · "+group.confirmed.size+" из "+group.ids.size+time
+    }
     fun expect(items:List<Thing>,goal:Target,drag:Boolean=false) {
-        val deadline=clock()+3_000_000_000L
+        val start=clock()
+        val deadline=start+3_000_000_000L
+        if(items.size>1)batch=Batch(items.map{it.id}.toSet(),start)
+        else if(items.any{batch?.ids?.contains(it.id)==true})batch=null
         for(item in items){
             // Brightness and hue may be edited in the same burst.
             val keep=pending[item.id]?.takeIf{state(item.id)==ChangeState.WAITING}?.goals.orEmpty().filter{
@@ -29,6 +50,7 @@ class DeviceUpdates(private val clock:()->Long) {
     fun release(){
         if(held.isEmpty())return
         val deadline=clock()+3_000_000_000L
+        if(batch?.ids==held)batch?.start=clock()
         for(id in held)pending[id]?.deadline=deadline
         held=emptySet()
     }
@@ -38,7 +60,8 @@ class DeviceUpdates(private val clock:()->Long) {
     }
     fun state(ids:Collection<String>):ChangeState {
         if(ids.any{state(it)==ChangeState.WAITING})return ChangeState.WAITING
-        return if(ids.any{state(it)==ChangeState.LATE})ChangeState.LATE else ChangeState.READY
+        // A single late member does not make the entire group unresponsive.
+        return if(ids.isNotEmpty() && ids.all{state(it)==ChangeState.LATE})ChangeState.LATE else ChangeState.READY
     }
     // A transient offline or empty reply must not dismantle an open menu.
     // These capabilities are only for drawing. Dispatch still checks live data.
@@ -55,14 +78,20 @@ class DeviceUpdates(private val clock:()->Long) {
         due.remove(item.id)
         val expectation=pending[item.id]?:return
         val remaining=expectation.goals.filterNot{it.observed(item)}
-        if(remaining.isEmpty())pending.remove(item.id)
-        else {
+        if(remaining.isEmpty()){
+            pending.remove(item.id)
+            val group=batch
+            if(group!=null && item.id in group.ids && group.confirmed.add(item.id) &&
+                group.confirmed.size==group.ids.size)
+                group.elapsed=(clock()-group.start)/1_000_000L
+        }else {
             expectation.goals=remaining
             if(item.online==true)expectation.reportedHeat=item.heat?.setting
             if(state(item.id)==ChangeState.WAITING)due.add(item.id)
         }
     }
     fun nextRead()=due.firstOrNull()
+    fun dueIds()=due.toList()
     val repaintAfter:Long? get(){
         val now=clock()
         val end=pending.filterKeys{it !in held}.values.map{it.deadline}.filter{it>now}.minOrNull()?:return null
