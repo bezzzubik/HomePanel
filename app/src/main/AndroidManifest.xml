@@ -1,0 +1,21 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ru.homepanel.demo">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <application android:allowBackup="false" android:usesCleartextTraffic="false" android:label="Мой дом" android:icon="@drawable/home"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar.Fullscreen" android:supportsRtl="true">
+        <activity android:name=".MainActivity" android:launchMode="singleTask" android:screenOrientation="sensorLandscape" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.HOME"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+        </activity>
+        <provider android:name=".UpdateProvider" android:authorities="ru.homepanel.demo.updates"
+            android:exported="false" android:grantUriPermissions="true"/>
+    </application>
+</manifest>
