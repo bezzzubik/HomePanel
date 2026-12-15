@@ -114,6 +114,8 @@ fun timingTests(verify:(String,Boolean)->Unit){
         panel.release(c+Pt(0.0,-112.0))
         host.waitFor{wire.reads==4}
         tap("plus")
+        host.waitFor{wire.levels.lastOrNull()==52}
+        verify("a blocked read does not delay a new light command",wire.staleReply.count==1L)
         wire.staleReply.countDown()
         host.waitFor{
             check(hub.data["lamp"]?.dimmer?.level!=51){"A stale read overwrote a newer edit"}

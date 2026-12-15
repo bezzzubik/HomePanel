@@ -100,7 +100,7 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
                 icon(if(d.zone>=0)"eye" else "eyeOff",eye,24.0,if(d.zone>=0)GREEN else 0x9E6331)
             } else if(live){
                 val value=when{
-                    state==ChangeState.WAITING->"Ждём…"
+                    state==ChangeState.WAITING->group?.let{panel.cloud?.updates?.progress(it.ids,true)}?:"Ждём…"
                     state==ChangeState.LATE->"Проверить"
                     group!=null->panel.cloud?.groupSummary(group)?:"—"
                     t==null || t.error.isNotBlank()->"Нет данных"

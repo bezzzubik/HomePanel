@@ -69,6 +69,11 @@ class Radial(private val panel:Panel) {
     private var foot=""
     private var activeIds=emptyList<String>()
     private var lamps=emptyList<Thing>()
+    private var recipients=emptyList<String>()
+    private var confirmedSelection=emptyList<String>()
+    private val partial get()=forGroup && lamps.size<recipients.size
+    private val progress get()=if(forGroup)hub?.updates?.progress(recipients) else null
+    private val availability get()="Доступно "+lamps.size+" из "+recipients.size
     private var feedback=""
     private var feedbackEnd=0L
     private var scale=1.0
@@ -80,7 +85,7 @@ class Radial(private val panel:Panel) {
     private val selected get()=lamps.first()
     private val label get()=if(lightsOnly)"Свет · "+group!!.name else if(forGroup)group!!.name else if(member!=null)
         panel.plan.devices.firstOrNull{it.key==member}?.title?:selected.name else device.title
-    private val state get()=if(panel.live)hub?.updates?.state(lamps.map{it.id})?:ChangeState.READY else ChangeState.READY
+    private val state get()=if(panel.live)hub?.updates?.state(recipients)?:ChangeState.READY else ChangeState.READY
     private val waiting get()=state==ChangeState.WAITING
     private val controllable get()=if(panel.live)state!=ChangeState.LATE &&
         hub?.radialAllowed(activeIds,lightsOnly,display=true)==true else device.online
@@ -128,8 +133,12 @@ class Radial(private val panel:Panel) {
             activeIds.mapNotNull{live.data[it]?.let(live.updates::forMenu)}
         }else listOf(preview())
         if(items.size!=activeIds.size)return false
-        lamps=if(lightsOnly)items.filter{it.kind==Kind.LIGHT} else items
-        return if(lightsOnly)forGroup && lamps.size>=2 else lamps.isNotEmpty()
+        val all=if(lightsOnly)items.filter{it.kind==Kind.LIGHT} else items
+        recipients=all.map{it.id}
+        // Keep every member on the selection page, including offline lamps.
+        lamps=if(forGroup && mode!=Page.MEMBERS && panel.live)
+            hub?.availableLamps(all)?.takeIf{it.isNotEmpty()}?:all else all
+        return if(lightsOnly)forGroup && all.size>=2 else lamps.isNotEmpty()
     }
     private fun switch(next:Page,enter:Boolean=false){
         cancelGesture()
@@ -209,15 +218,17 @@ class Radial(private val panel:Panel) {
             else -> return
         }
         if(goal==lastValue)return
-        lastValue=goal
         send(goal)
     }
     private fun send(goal:Target){
         if(!sync()){close();return}
+        if(mode==Page.POWER && forGroup && confirmedSelection!=lamps.map{it.id}){
+            switch(Page.ACTIONS);info("Состав изменился");return
+        }
         if(waiting && !lightDial){info("Ждём ответ устройства");return}
         if(!controllable){info("Обновите данные и проверьте доступ");return}
         if(panel.live){
-            if(hub?.radialAllowed(activeIds,lightsOnly)!=true){info("Дождитесь ответа на команду");return}
+            if(hub?.radialAllowed(activeIds,lightsOnly,adjust=goal.adjustment)!=true){info("Дождитесь ответа на команду");return}
             hub?.radialSend(activeIds,goal,lightsOnly,dragging && lightDial)
         }else{
             val d=device
@@ -226,11 +237,12 @@ class Radial(private val panel:Panel) {
             if(d.on!=result.power && result.power!=null)
                 panel.change(panel.plan.copy(devices=panel.plan.devices.with(owner,d.copy(on=result.power))))
         }
-        if(lightDial && goal.adjustment)return
+        if(lightDial && goal.adjustment){lastValue=goal;return}
         switch(Page.ACTIONS)
         if(!panel.live || hub?.simulation==true)info("Применено в деморежиме")
     }
     private fun confirm(goal:Target,title:String,hint:String){
+        confirmedSelection=lamps.map{it.id}
         target=goal;message=title;foot=hint;switch(Page.POWER)
     }
     private fun power(on:Boolean){
@@ -238,7 +250,7 @@ class Radial(private val panel:Panel) {
         val kettle=!forGroup && selected.kind==Kind.KETTLE
         if(on && kettle)confirm(goal,"Включить чайник?","Проверьте уровень воды")
         else if(forGroup || selected.kind!=Kind.LIGHT)
-            confirm(goal,if(on)"Включить?" else "Выключить?",if(lightsOnly)lampCount(lamps.size) else if(forGroup)memberCount(activeIds.size) else label)
+            confirm(goal,if(on)"Включить?" else "Выключить?",if(partial)availability else if(lightsOnly)lampCount(lamps.size) else if(forGroup)memberCount(activeIds.size) else label)
         else send(goal)
     }
     private fun choose(page:Page,levels:List<Double>,initial:Double?){
@@ -258,12 +270,12 @@ class Radial(private val panel:Panel) {
         val petals=mutableListOf<Petal>()
         val enabled=waiting || controllable
         val on=if(forGroup)lamps.any{it.power==true} else d.power==true
-        val powerAvailable=if(forGroup)canGroupPower(lamps,!on) else
+        val powerAvailable=if(forGroup)groupPowerAllowed(lamps,!on) else
             d.canPower && d.power!=null && d.kind in listOf(Kind.LIGHT,Kind.KETTLE,Kind.SOCKET) &&
                 !(d.kind==Kind.KETTLE && d.heatBlocked && !on)
         if(enabled && powerAvailable){
             petals+=Petal("power",if(on)"Выключить" else "Включить","power",if(on)TEAL else MINT,if(on)WHITE else TEAL){power(!on)}
-            if(forGroup && lamps.any{it.power==true} && lamps.any{it.power==false} && canGroupPower(lamps,true))
+            if(forGroup && lamps.any{it.power==true} && lamps.any{it.power==false} && groupPowerAllowed(lamps,true))
                 petals+=Petal("allOn","Включить все","power"){power(true)}
         }
         if(forGroup && lamps.any{it.kind!=Kind.LIGHT} && lamps.any{it.kind==Kind.LIGHT}){
@@ -292,6 +304,8 @@ class Radial(private val panel:Panel) {
             }
             petals+=Petal("water",d.data.firstOrNull{it.type=="temperature"}?.value?:"Вода","drop",ICE,BLUE){switch(Page.DETAILS)}
         }
+        if(partial && enabled && petals.size>=2 && panel.live)
+            petals+=Petal("update","Обновить","refresh"){hub?.radialRefresh(activeIds,lightsOnly);info("Обновление…")}
         if(!enabled || petals.size<2 && (forGroup || d.kind!=Kind.KETTLE)){
             if(forGroup || d.kind!=Kind.KETTLE)petals+=Petal("info","Показания","info",ICE,BLUE){switch(Page.DETAILS)}
             if(panel.live)petals+=Petal("update","Обновить","refresh"){hub?.radialRefresh(activeIds,lightsOnly);info("Запрошено обновление")}
@@ -360,8 +374,8 @@ class Radial(private val panel:Panel) {
                 circle(dot,7.5,WHITE);circle(dot,5.5,petal.chip)
             }
             if(scale>.90){
-                val width=when{n==6->82.0;members->91.0;else->100.0}
-                val tag=pos+Pt(.0,40.0)
+                val width=when{n>=6->82.0;members->91.0;else->100.0}
+                val tag=pos+Pt(.0,if(n>=7)35.0 else 40.0)
                 fitted(petal.name,tag,width,14.2,INK,true,.5)
             }
             hit(petal.id,pos,32.0){
@@ -385,7 +399,7 @@ class Radial(private val panel:Panel) {
         val items=lamps.drop(start).take(chunk).mapIndexed{i,thing->
             val actual=panel.plan.devices.firstOrNull{it.key==thing.id}?.title?:thing.name
             val text=if(lamps.count{it.name==thing.name}>1)(start+i+1).toString()+" · "+actual else actual
-            val offline=thing.online!=true || hub?.updates?.state(thing.id)==ChangeState.WAITING
+            val offline=thing.online!=true || hub?.updates?.state(thing.id)?.let{it!=ChangeState.READY}==true
             Petal("member:"+thing.id,text,thing.kind.icon,
                 when{offline->LIGHT;thing.power==true->0xFFE5AB;else->MINT},
                 when{offline->GRAY;thing.power==true->0x805000;else->TEAL},
@@ -396,7 +410,7 @@ class Radial(private val panel:Panel) {
         ring(items,true)
         val note=if(lamps.size>chunk)"Страница "+(membersPage+1)+" из "+((lamps.size+chunk-1)/chunk) else memberCount(lamps.size)
         if(scale>.90){
-            caption(label,if(lamps.size<=chunk && lamps.all{it.kind==Kind.LIGHT})lampCount(lamps.size) else note)
+            caption(label,progress?:if(lamps.size<=chunk && lamps.all{it.kind==Kind.LIGHT})lampCount(lamps.size) else note)
             pager(lamps.size,chunk,membersPage){membersPage=it;switch(Page.MEMBERS)}
         }
     }
@@ -438,8 +452,16 @@ class Radial(private val panel:Panel) {
         }else lightStatus(.0)
     }
     private fun Paintboard.lightStatus(x:Double){
-        val note=if(waiting)"Настраиваю…" else "Сразу на лампе"
-        text(note,center+Pt(x,145.0),14.0,GRAY,false,.5)
+        val note=when{
+            hub?.coolingDown==true -> "Пауза Яндекса"
+            dragging -> "Настраиваю…"
+            partial -> availability
+            progress!=null -> progress.orEmpty()
+            waiting -> "Настраиваю…"
+            forGroup -> "На всех лампах"
+            else -> "Сразу на лампе"
+        }
+        fitted(note,center+Pt(x,145.0),if(x==.0)216.0 else 126.0,14.0,GRAY,false,.5)
     }
     private fun Paintboard.colors(){
         fitted(label,center-Pt(.0,157.0),197.0,19.0,INK,true,.5)
@@ -535,11 +557,14 @@ class Radial(private val panel:Panel) {
             else if(mode==Page.ACTIONS){
                 ring(actions(),false)
                 val note=when{
+                    hub?.coolingDown==true -> "Пауза Яндекса"
+                    progress!=null -> progress.orEmpty()
                     waiting -> "Ждём ответ устройства"
                     state==ChangeState.LATE -> hub?.updates?.heatWarning(selected.id)?:"Нет подтверждения"
                     panel.live && hub?.writable==false -> "Только просмотр"
                     !forGroup && selected.online==false -> "Вне сети"
                     !controllable -> "Обновите данные"
+                    partial->availability
                     lightsOnly->lampCount(lamps.size)
                     forGroup->hub?.groupSummary(group!!).orEmpty()
                     selected.kind==Kind.KETTLE -> selected.heat?.setting?.let{"Задано "+decimal(it)+" °C"}?:selected.summary

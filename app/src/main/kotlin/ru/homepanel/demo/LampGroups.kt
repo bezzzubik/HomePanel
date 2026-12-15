@@ -28,6 +28,12 @@ fun canGroupPower(items:List<Thing>,on:Boolean):Boolean {
         (!on || !d.heatBlocked)
     }
 }
+// A saved group of lamps may have only one reachable member left.
+fun groupPowerAllowed(items:List<Thing>,on:Boolean)=
+    if(items.size==1)items[0].let{it.kind==Kind.LIGHT && it.online==true && it.error.isEmpty() &&
+        it.canPower && it.power!=null && (!on || !it.heatBlocked)}
+    else canGroupPower(items,on)
+
 fun Plan.group(key:String)=groups.firstOrNull{it.anchor==key}
 fun Plan.title(d:Device)=group(d.key)?.name?:d.title
 val Plan.hiddenLamps get()=groups.flatMap{it.ids.drop(1)}.toSet()

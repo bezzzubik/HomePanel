@@ -35,7 +35,7 @@ private class GroupWire:Wire {
             else->{
                 val key=url.substringAfterLast('/')
                 check(key in lamps && body==null)
-                reads++
+                synchronized(this){reads++}
                 val state=lamps.getValue(key)
                 """{"status":"ok","id":"$key","state":"online","capabilities":[
                     {"type":"devices.capabilities.on_off","state":{"instance":"on","value":$state}}]}"""
@@ -107,6 +107,20 @@ fun groupTests(verify:(String,Boolean)->Unit) {
     preview.radialSend(listOf(chandelier.ids.last()),Target(on=false))
     verify("radial can select one member",chandelier.ids.count{preview.data.getValue(it).power==false}==1)
     verify("no demo dialogs on map",demoHost.options==sentinel)
+    val bulbs=chandelier.ids
+    val last=bulbs.last()
+    for(id in bulbs.dropLast(1))preview.data[id]=preview.data.getValue(id).copy(online=false)
+    preview.radialSend(bulbs,Target(on=true))
+    preview.radialSend(bulbs,Target(brightness=73))
+    verify("last reachable bulb accepts both power and brightness",
+        preview.data[last]?.power==true && preview.data[last]?.dimmer?.level==73 &&
+        bulbs.dropLast(1).all{preview.data[it]?.dimmer?.level==40})
+    preview.data[last]=preview.data.getValue(last).copy(online=false)
+    preview.groupCard(chandelier)
+    preview.radialSend(bulbs,Target(brightness=60))
+    verify("fully offline group offers refresh without fabricating a command",
+        !preview.radialAllowed(bulbs) && "Обновить группу" in demoHost.options &&
+        "Задать яркость" !in demoHost.options && preview.data[last]?.dimmer?.level==73)
     preview.close()
     verify("closed hub blocks radial",!preview.radialAllowed(chandelier.ids))
 
