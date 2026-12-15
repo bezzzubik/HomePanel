@@ -99,8 +99,9 @@ fun Paintboard.icon(id:String,c:Pt,size:Double,col:Int=INK,weight:Double=1.9) {
     }
 }
 
-fun Paintboard.deviceBadge(d:Device,p:Pt,r:Double,selected:Boolean=false,onMap:Boolean=false) {
+fun Paintboard.deviceBadge(d:Device,p:Pt,r:Double,selected:Boolean=false,onMap:Boolean=false,waiting:Boolean=false) {
     val tone=when {
+        waiting -> 0xDCE2E0 to GRAY
         !d.online -> LIGHT to GRAY
         d.kind==Kind.MOTION && d.on -> 0xB9F0DD to GREEN
         d.kind==Kind.MOTION || d.kind==Kind.SENSOR -> 0xD5EBFF to 0x295E87
@@ -113,7 +114,7 @@ fun Paintboard.deviceBadge(d:Device,p:Pt,r:Double,selected:Boolean=false,onMap:B
     }
     if(selected){circle(p,r+5,GREEN);circle(p,r+2,WHITE)}
     circle(p,r,tone.first); icon(d.kind.icon,p,r*1.12,tone.second)
-    if(!d.online) {
+    if(!d.online && !waiting) {
         val corner=p+Pt(r*.74,-r*.73)
         circle(corner,r*.33,WHITE);circle(corner,r*.26,GRAY)
         line(corner-Pt(r*.11,0.0),corner+Pt(r*.11,0.0),WHITE,1.5)

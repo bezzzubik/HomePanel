@@ -18,12 +18,12 @@ data class Divider(val zone:Int,val u:Double=.5,val v:Double=.5,val size:Double=
 }
 fun Box.overlaps(q:Box)=x<q.r && q.x<r && y<q.b && q.y<b
 fun Plan.fits():Boolean {
-    if(extra.isEmpty())return true
     val rects=zones
+    if(rects.indices.any{i->(0 until i).any{rects[i].overlaps(rects[it])}})return false
     return extra.indices.all{i->
         val r=extra[i]
         r.x in -650.0..1550.0 && r.y in -650.0..1550.0 && r.w in 110.0..950.0 && r.h in 110.0..950.0 &&
-            r.r<=1800 && r.b<=1800 && (0 until 6+i).none{r.overlaps(rects[it])}
+            r.r<=1800 && r.b<=1800
     }
 }
 fun snap(x:Double)=(x/5.0).roundToInt()*5.0

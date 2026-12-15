@@ -28,6 +28,12 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
     val interacting get()=drag!=null
     fun yandex(){cloud?.menu()?:actions.notice("Подключение недоступно")}
     fun remote(d:Device):Thing?=if(live)cloud?.data?.get(d.key) else null
+    fun stateOf(d:Device):ChangeState{
+        val updates=cloud?.updates?:return ChangeState.READY
+        if(!live)return ChangeState.READY
+        return plan.group(d.key)?.let{updates.state(it.ids)}?:updates.state(d.key)
+    }
+    val repaintAfter get()=cloud?.updates?.repaintAfter
     fun visual(d:Device):Device {
         plan.group(d.key)?.let{g->
             val items=g.ids.mapNotNull{cloud?.data?.get(it)}
@@ -264,7 +270,7 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
         val d=plan.doors[door];change(plan.door(door,d.copy(visible=!d.visible)))
     }
     fun zoom(p:Pt,factor:Double) {if(radial.open)return;cancel();if(cam.map.contains(p))cam.magnify(p,factor)}
-    fun cancel(){if(drag==Drag.LIST)motion.stop();draft=null;button=null;drag=null;tap=null;ghost=null;dropAllowed=true;moved=false}
+    fun cancel(){if(drag==Drag.ORBIT)radial.cancelGesture();if(drag==Drag.LIST)motion.stop();draft=null;button=null;drag=null;tap=null;ghost=null;dropAllowed=true;moved=false}
     fun press(p:Pt) {
         cancel();down=p;pan0=cam.pan
         if(radial.open){drag=Drag.ORBIT;radial.down(p);return}
@@ -366,7 +372,7 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
     }
     fun release(p:Pt) {
         val kind=drag?:return
-        if(kind==Drag.ORBIT){cancel();radial.up(p);return}
+        if(kind==Drag.ORBIT){drag=null;cancel();radial.up(p);return}
         move(p)
         if(kind==Drag.LIST){
             val act=button?.takeIf{!moved && it.box.contains(p) && viewport.contains(p)}?.action

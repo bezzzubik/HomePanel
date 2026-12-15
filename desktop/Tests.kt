@@ -166,11 +166,13 @@ fun main(args:Array<String>){
         verify("desktop window reopen",canvas.getRGB(((at.x+14)*.875).toInt(),(at.y*.875).toInt())==
             comparison.getRGB(at.x.toInt()+14,at.y.toInt()))
     }
+    wallTests(::verify)
     releaseTests(folder,::verify)
     integrationTests(folder,::verify)
     capabilityTests(::verify)
     groupTests(::verify)
     presetTests(::verify)
     interactionTests(folder,::verify)
+    timingTests(::verify)
     println("$tests checks passed")
 }

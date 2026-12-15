@@ -177,10 +177,19 @@ class MainActivity: Activity(), Platform {
             if(value.isEmpty())field.error="Заполните поле" else {d.dismiss();receive(value)}
         }
     }
-    private fun formDialog(title:String,content:View,action:()->Boolean){
-        val dialog=AlertDialog.Builder(this).setTitle(title)
+    private fun watchText(field:EditText,change:()->Unit){
+        field.addTextChangedListener(object:android.text.TextWatcher{
+            override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+            override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){}
+            override fun afterTextChanged(s:android.text.Editable?)=change()
+        })
+    }
+    private fun formDialog(title:String,content:View,live:Boolean=false,onClose:()->Unit={},action:()->Boolean){
+        val builder=AlertDialog.Builder(this).setTitle(title)
             .setView(ScrollView(this).apply{addView(content)})
-            .setNegativeButton("Отмена",null).setPositiveButton("Далее",null).create()
+        if(!live)builder.setNegativeButton("Отмена",null)
+        val dialog=builder.setPositiveButton(if(live)"Готово" else "Далее",null).create()
+        dialog.setOnDismissListener{onClose()}
         dialog.show()
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
             if(action()){dialog.dismiss();redraw()}
@@ -194,14 +203,19 @@ class MainActivity: Activity(), Platform {
             setSingleLine(true);setText(decimal(choice.steps[choice.start]));selectAll()
         }
         val seek=android.widget.SeekBar(this).apply{max=choice.steps.lastIndex;progress=choice.start}
+        var sent:Double?=null
+        fun change(value:Double){if(sent!=value){sent=value;done(value)}}
+        val typed=Runnable{choice.parse(input.text.toString())?.let{change(it)}}
+        if(choice.live)watchText(input){input.removeCallbacks(typed);input.postDelayed(typed,350)}
         fun setValue(index:Int){
             val pos=index.coerceIn(choice.steps.indices)
             seek.progress=pos;input.setText(decimal(choice.steps[pos]));input.setSelection(input.length())
+            if(choice.live){input.removeCallbacks(typed);change(choice.steps[pos])}
         }
         seek.setOnSeekBarChangeListener(object:android.widget.SeekBar.OnSeekBarChangeListener{
             override fun onProgressChanged(view:android.widget.SeekBar,p:Int,user:Boolean){if(user)setValue(p)}
-            override fun onStartTrackingTouch(view:android.widget.SeekBar){}
-            override fun onStopTrackingTouch(view:android.widget.SeekBar){}
+            override fun onStartTrackingTouch(view:android.widget.SeekBar){if(choice.live)hub.startLightGesture()}
+            override fun onStopTrackingTouch(view:android.widget.SeekBar){if(choice.live)hub.endLightGesture()}
         })
         layout.addView(label(choice.hint))
         layout.addView(input);layout.addView(seek)
@@ -216,14 +230,25 @@ class MainActivity: Activity(), Platform {
             if(pos>=0)row.addView(button(n.toString()){setValue(pos)},LinearLayout.LayoutParams(0,-2,1f))
         }
         layout.addView(row)
-        formDialog(choice.title,layout){
+        formDialog(choice.title,layout,choice.live,{
+            input.removeCallbacks(typed)
+            if(choice.live)hub.endLightGesture()
+        }){
             val v=choice.parse(input.text.toString())
-            if(v==null){input.error="Проверьте диапазон и шаг";false}else{done(v);true}
+            if(v==null){input.error="Проверьте диапазон и шаг";false}else{
+                if(!choice.live || sent!=null || v!=choice.steps[choice.start])change(v)
+                true
+            }
         }
     }
     override fun pickColor(initial:Int,done:(Int)->Unit){
         val layout=column()
         val field=EditText(this).apply{setSingleLine(true);hint="#RRGGBB";setText(hexColor(initial));selectAll()}
+        var sent:Int?=null
+        watchText(field){
+            val color=parseHex(field.text.toString())
+            if(color!=null && sent!=color){sent=color;done(color)}
+        }
         layout.addView(label("Выберите оттенок или введите цвет в формате #RRGGBB."))
         val size=(resources.displayMetrics.density*48).toInt()
         for(colors in swatches.chunked(4)){
@@ -239,9 +264,9 @@ class MainActivity: Activity(), Platform {
             layout.addView(row)
         }
         layout.addView(field)
-        formDialog("Цвет света",layout){
+        formDialog("Цвет света",layout,live=true){
             val color=parseHex(field.text.toString())
-            if(color==null){field.error="Пример #FF8855";false}else{done(color);true}
+            if(color==null){field.error="Пример #FF8855";false}else true
         }
     }
     override fun pickLights(name:String,choices:List<LampOption>,done:(String,List<String>)->Unit){
@@ -302,6 +327,7 @@ private class HomeView(context:Context,val panel:Panel):View(context) {
         panel.draw(art)
         canvas.restore()
         if(panel.needsFrame)postInvalidateOnAnimation()
+        else panel.repaintAfter?.let{postInvalidateDelayed(it)}
     }
     override fun performClick():Boolean {super.performClick();return true}
     override fun onGenericMotionEvent(e:MotionEvent):Boolean{

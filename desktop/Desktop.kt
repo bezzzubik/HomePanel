@@ -126,13 +126,33 @@ class WindowPanel(private val file:File):JPanel(),Platform {
         val chars=field.password
         try{if(result==0)receive(String(chars))}finally{chars.fill(' ');field.text=""}
     }
-    private fun next(title:String,parts:Array<Any>)=JOptionPane.showOptionDialog(
+    private fun watchText(field:JTextField,change:()->Unit){
+        field.document.addDocumentListener(object:javax.swing.event.DocumentListener{
+            override fun insertUpdate(e:javax.swing.event.DocumentEvent)=change()
+            override fun removeUpdate(e:javax.swing.event.DocumentEvent)=change()
+            override fun changedUpdate(e:javax.swing.event.DocumentEvent)=change()
+        })
+    }
+    private fun next(title:String,parts:Array<Any>,live:Boolean=false)=JOptionPane.showOptionDialog(
         this,parts,title,JOptionPane.OK_CANCEL_OPTION,JOptionPane.PLAIN_MESSAGE,null,
-        arrayOf("Далее","Отмена"),"Далее")==0
+        if(live)arrayOf("Готово") else arrayOf("Далее","Отмена"),if(live)"Готово" else "Далее")==0
     override fun pickLevel(choice:LevelChoice,done:(Double)->Unit){
         val field=JTextField(decimal(choice.steps[choice.start]),12)
         val bar=JSlider(0,choice.steps.lastIndex,choice.start).apply{preferredSize=Dimension(376,48)}
-        bar.addChangeListener{field.text=decimal(choice.steps[bar.value])}
+        var sent:Double?=null
+        fun change(n:Double){if(sent!=n){sent=n;done(n)}}
+        val typed=javax.swing.Timer(350){choice.parse(field.text)?.let{change(it)}}.apply{isRepeats=false}
+        if(choice.live)watchText(field){typed.restart()}
+        bar.addChangeListener{
+            val value=choice.steps[bar.value]
+            field.text=decimal(value)
+            if(choice.live){
+                typed.stop()
+                if(bar.valueIsAdjusting)hub.startLightGesture()
+                change(value)
+                if(!bar.valueIsAdjusting)hub.endLightGesture()
+            }
+        }
         val row=JPanel()
         val presets=when(choice.unit){
             "К"->listOf(2700,3400,4500,5600,6500)
@@ -143,15 +163,25 @@ class WindowPanel(private val file:File):JPanel(),Platform {
             val pos=choice.steps.indexOf(n.toDouble())
             if(pos>=0)row.add(JButton(n.toString()).apply{addActionListener{bar.value=pos;field.text=n.toString()}})
         }
-        while(next(choice.title,arrayOf(choice.hint,field,bar,row))){
-            val n=choice.parse(field.text)
-            if(n!=null){done(n);return}
-            field.selectAll()
-            JOptionPane.showMessageDialog(this,"Проверьте диапазон и шаг")
-        }
+        try {
+            while(next(choice.title,arrayOf(choice.hint,field,bar,row),choice.live)){
+                val n=choice.parse(field.text)
+                if(n!=null){
+                    if(!choice.live || sent!=null || n!=choice.steps[choice.start])change(n)
+                    return
+                }
+                field.selectAll()
+                JOptionPane.showMessageDialog(this,"Проверьте диапазон и шаг")
+            }
+        }finally{typed.stop();if(choice.live)hub.endLightGesture()}
     }
     override fun pickColor(initial:Int,done:(Int)->Unit){
         val field=JTextField(hexColor(initial),12)
+        var sent:Int?=null
+        watchText(field){
+            val color=parseHex(field.text)
+            if(color!=null && color!=sent){sent=color;done(color)}
+        }
         val grid=JPanel(java.awt.GridLayout(4,4,7,7))
         for(c in swatches){
             val chip=object:JButton(){
@@ -166,9 +196,9 @@ class WindowPanel(private val file:File):JPanel(),Platform {
             chip.addActionListener{field.text=hexColor(c)}
             grid.add(chip)
         }
-        while(next("Цвет света",arrayOf("Выберите оттенок или введите цвет в формате #RRGGBB.",grid,field))){
+        while(next("Цвет света",arrayOf("Выберите оттенок или введите цвет в формате #RRGGBB.",grid,field),live=true)){
             val value=parseHex(field.text)
-            if(value!=null){done(value);return}
+            if(value!=null)return
             field.selectAll();JOptionPane.showMessageDialog(this,"Пример #FF8855")
         }
     }
@@ -244,7 +274,13 @@ class WindowPanel(private val file:File):JPanel(),Platform {
         val g=graphics.create() as Graphics2D
         g.translate(left,top);g.scale(scale,scale)
         controller.draw(DesktopBoard(g));g.dispose()
-        if(controller.needsFrame && isShowing && !animationTimer.isRunning)animationTimer.start()
+        if(isShowing){
+            val next=if(controller.needsFrame)15L else controller.repaintAfter
+            if(next==null)animationTimer.stop() else {
+                animationTimer.initialDelay=next.toInt()
+                animationTimer.restart()
+            }
+        }
     }
     override fun input(title:String,current:String,done:(String)->Unit) {
         JOptionPane.showInputDialog(this,title,current)?.let(done)

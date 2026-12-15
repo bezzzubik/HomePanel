@@ -184,7 +184,8 @@ fun Panel.drawMap(g:Paintboard) = with(g) {
     } else if(!geometry) {
         for((i,d) in p.devices.withIndex()){
             if(d.zone<0 || d.key in hidden)continue
-            deviceBadge(visual(d),points[i],21.5,mode==Mode.DEVICES && device==i && !adding,true)
+            val waiting=stateOf(d)==ChangeState.WAITING
+            deviceBadge(visual(d),points[i],21.5,mode==Mode.DEVICES && device==i && !adding,true,waiting)
             val group=p.group(d.key)
             if(group!=null){
                 val q=points[i]+Pt(17.0,-17.0)
@@ -193,7 +194,7 @@ fun Panel.drawMap(g:Paintboard) = with(g) {
                 rect(Box(q.x-w/2-2,q.y-13.5,w+4,27.0),13.5,WHITE)
                 rect(Box(q.x-w/2,q.y-11.5,w,23.0),11.5,GREEN)
                 text(count,q,13.0,WHITE,true,.5)
-            }else if(d.kind==Kind.LIGHT && mode==Mode.OVERVIEW){
+            }else if(!waiting && d.kind==Kind.LIGHT && mode==Mode.OVERVIEW){
                 val lamp=remote(d)
                 val rgb=lamp?.tone?.rgb
                 if(rgb!=null && lamp.power==true && lamp.online==true){

@@ -1,0 +1,86 @@
+package ru.homepanel.demo
+
+enum class ChangeState { READY, WAITING, LATE }
+
+// Only read-back, never a successful HTTP POST alone, acknowledges a change.
+// All calls run on the UI thread. Deadlines use a monotonic clock.
+class DeviceUpdates(private val clock:()->Long) {
+    private class Expected(val before:Thing,var goals:List<Target>,var deadline:Long){
+        var reportedHeat:Double?=null
+    }
+    private val pending=linkedMapOf<String,Expected>()
+    private val due=linkedSetOf<String>()
+    private var held=emptySet<String>()
+
+    fun clear(){pending.clear();due.clear();held=emptySet()}
+    fun forget(ids:Collection<String>){ids.forEach{pending.remove(it);due.remove(it)}}
+    fun expect(items:List<Thing>,goal:Target,drag:Boolean=false) {
+        val deadline=clock()+3_000_000_000L
+        for(item in items){
+            // Brightness and hue may be edited in the same burst.
+            val keep=pending[item.id]?.takeIf{state(item.id)==ChangeState.WAITING}?.goals.orEmpty().filter{
+                goal.adjustment && it.adjustment && (goal.brightness==null)!=(it.brightness==null)
+            }
+            pending[item.id]=Expected(item,keep+goal,deadline)
+            due.add(item.id)
+        }
+        if(drag)held=items.map{it.id}.toSet()
+    }
+    fun release(){
+        if(held.isEmpty())return
+        val deadline=clock()+3_000_000_000L
+        for(id in held)pending[id]?.deadline=deadline
+        held=emptySet()
+    }
+    fun state(id:String):ChangeState {
+        val expected=pending[id]?:return ChangeState.READY
+        return if(id in held || clock()<expected.deadline)ChangeState.WAITING else ChangeState.LATE
+    }
+    fun state(ids:Collection<String>):ChangeState {
+        if(ids.any{state(it)==ChangeState.WAITING})return ChangeState.WAITING
+        return if(ids.any{state(it)==ChangeState.LATE})ChangeState.LATE else ChangeState.READY
+    }
+    // A transient offline or empty reply must not dismantle an open menu.
+    // These capabilities are only for drawing. Dispatch still checks live data.
+    fun forMenu(item:Thing):Thing = if(state(item.id)==ChangeState.WAITING)
+        pending[item.id]?.before?:item else item
+    fun heatWarning(id:String):String? {
+        val expectation=pending[id]?:return null
+        val goal=expectation.goals.singleOrNull()?.heat?:return null
+        val actual=expectation.reportedHeat?:return null
+        if(kotlin.math.abs(actual-goal)<1e-6)return null
+        return "Задано "+decimal(actual)+" °C вместо "+decimal(goal)+" °C"
+    }
+    fun observe(item:Thing){
+        due.remove(item.id)
+        val expectation=pending[item.id]?:return
+        val remaining=expectation.goals.filterNot{it.observed(item)}
+        if(remaining.isEmpty())pending.remove(item.id)
+        else {
+            expectation.goals=remaining
+            if(item.online==true)expectation.reportedHeat=item.heat?.setting
+            if(state(item.id)==ChangeState.WAITING)due.add(item.id)
+        }
+    }
+    fun nextRead()=due.firstOrNull()
+    val repaintAfter:Long? get(){
+        val now=clock()
+        val end=pending.filterKeys{it !in held}.values.map{it.deadline}.filter{it>now}.minOrNull()?:return null
+        return (end-now)/1_000_000L+1
+    }
+}
+
+val Target.adjustment get()=brightness!=null || kelvin!=null || rgb!=null
+
+// Intermediate HSV requests must keep the last local hue and level even if
+// the previous packet has not been read back yet. Never publish this as a reading.
+fun Thing.withLightEdit(target:Target):Thing {
+    val level=target.brightness?:dimmer?.level
+    val current=dimmer?.hsv
+    val hsv=if(current==null)null else if(target.rgb!=null){
+        val color=rgbToHsv(target.rgb)
+        Hsv(color.get("h").asInt,color.get("s").asInt,level?:current.v)
+    }else current.copy(v=level?:current.v)
+    return copy(dimmer=dimmer?.copy(level=level,hsv=hsv),
+        tone=tone.copy(hsvLevel=target.brightness?:tone.hsvLevel))
+}

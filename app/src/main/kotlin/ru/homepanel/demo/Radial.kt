@@ -58,6 +58,7 @@ class Radial(private val panel:Panel) {
     private var home=""
     private var key=""
     private var index=0
+    private var dialAngle=0.0
     private var page=0
     private var membersPage=0
     private var options=emptyList<Double>()
@@ -79,7 +80,12 @@ class Radial(private val panel:Panel) {
     private val selected get()=lamps.first()
     private val label get()=if(lightsOnly)"Свет · "+group!!.name else if(forGroup)group!!.name else if(member!=null)
         panel.plan.devices.firstOrNull{it.key==member}?.title?:selected.name else device.title
-    private val controllable get()=if(panel.live)hub?.radialAllowed(activeIds,lightsOnly)==true else device.online
+    private val state get()=if(panel.live)hub?.updates?.state(lamps.map{it.id})?:ChangeState.READY else ChangeState.READY
+    private val waiting get()=state==ChangeState.WAITING
+    private val controllable get()=if(panel.live)state!=ChangeState.LATE &&
+        hub?.radialAllowed(activeIds,lightsOnly,display=true)==true else device.online
+    private val lightDial get()=mode==Page.BRIGHT || mode==Page.WHITE_TEMP || mode==Page.COLOR
+    private var lastValue:Target?=null
     var animating=false
         private set
     fun spot(id:String)=controls.firstOrNull{it.id==id}?.pos
@@ -103,7 +109,12 @@ class Radial(private val panel:Panel) {
         center=bounds.near(anchor)
         switch(if(group!=null)Page.MEMBERS else Page.ACTIONS,enter=true)
     }
+    fun cancelGesture(){
+        if(dragging && lightDial)hub?.endLightGesture()
+        dragging=false;pressed=null;settlingTap=false
+    }
     fun close(){
+        cancelGesture()
         owner=-1;member=null;group=null;history=null;controls.clear();pressed=null
         lightsOnly=false;settlingTap=false
         animating=false;dragging=false;membersPage=0;feedback="";feedbackEnd=0L;target=null
@@ -112,12 +123,17 @@ class Radial(private val panel:Panel) {
         if(!open || history!==panel.history || panel.mode!=Mode.OVERVIEW || home!=hub?.activeHome.orEmpty())return false
         if(panel.plan.devices.getOrNull(owner)?.key!=key || panel.plan.group(key)!=group)return false
         activeIds=when{member!=null->listOf(member!!);forGroup->group!!.ids;else->listOf(key)}
-        val items=if(panel.live)activeIds.mapNotNull{hub?.data?.get(it)}else listOf(preview())
+        val items=if(panel.live){
+            val live=hub?:return false
+            activeIds.mapNotNull{live.data[it]?.let(live.updates::forMenu)}
+        }else listOf(preview())
         if(items.size!=activeIds.size)return false
         lamps=if(lightsOnly)items.filter{it.kind==Kind.LIGHT} else items
         return if(lightsOnly)forGroup && lamps.size>=2 else lamps.isNotEmpty()
     }
     private fun switch(next:Page,enter:Boolean=false){
+        cancelGesture()
+        lastValue=null
         opening=enter
         if(next==Page.MEMBERS)lightsOnly=false
         mode=next;page=0;controls.clear();pressed=null;dragging=false
@@ -138,13 +154,15 @@ class Radial(private val panel:Panel) {
         settlingTap=opening && panel.clock()-created<100_000_000L && center.distance(p)<211
         if(settlingTap)return
         pressed=controls.lastOrNull{it.contains(p)}
+        lastValue=null
         dragging=pressed==null && adjust(p,false)
+        if(dragging)applyLight()
     }
-    fun move(p:Pt){if(dragging && open)adjust(p,true)}
+    fun move(p:Pt){if(dragging && open && adjust(p,true))applyLight()}
     fun up(p:Pt){
         if(!sync()){close();return}
         if(settlingTap){settlingTap=false;return}
-        if(dragging){adjust(p,true);dragging=false;return}
+        if(dragging){adjust(p,true);applyLight();cancelGesture();return}
         val hit=pressed;pressed=null
         if(hit==null){close();return}
         if(hit.contains(p) && p.distance(first)<23.0 && controls.any{it.id==hit.id && it.contains(p)})hit.action()
@@ -164,8 +182,17 @@ class Radial(private val panel:Panel) {
                 if(!held && dist !in 83.0..140.0)return false
                 val a=(atan2(delta.y,delta.x)*180/PI-135+360)%360
                 if(!held && a>289 && a<341)return false
-                val relative=if(a>315).0 else a.coerceAtMost(270.0)/270
-                index=(options.lastIndex*relative).roundToInt()
+                // Unwrap while held. Crossing the gap beyond 100 °C must
+                // stay at the upper stop, even if the pointer crosses 0°.
+                if(held && dist<48.0)return true
+                dialAngle=when{
+                    !held -> if(a>315)a-360 else a
+                    // A fast move across the centre can skip more than half
+                    // a turn. Both samples are still on the active arc.
+                    a<=270 && dialAngle in 0.0..270.0 -> a
+                    else -> a+360*round((dialAngle-a)/360.0)
+                }
+                index=(options.lastIndex*dialAngle.coerceIn(0.0,270.0)/270).roundToInt()
             }
             else -> return false
         }
@@ -174,11 +201,24 @@ class Radial(private val panel:Panel) {
     private fun info(text:String){
         feedback=text;feedbackEnd=panel.clock()+1_750_000_000L;animating=true
     }
+    private fun applyLight(){
+        val goal=when(mode){
+            Page.BRIGHT -> Target(brightness=options[index].toInt())
+            Page.WHITE_TEMP -> Target(kelvin=options[index].toInt())
+            Page.COLOR -> Target(rgb=rgb,preserveLevel=true)
+            else -> return
+        }
+        if(goal==lastValue)return
+        lastValue=goal
+        send(goal)
+    }
     private fun send(goal:Target){
         if(!sync()){close();return}
+        if(waiting && !lightDial){info("Ждём ответ устройства");return}
         if(!controllable){info("Обновите данные и проверьте доступ");return}
         if(panel.live){
-            hub?.radialSend(activeIds,goal,lightsOnly)
+            if(hub?.radialAllowed(activeIds,lightsOnly)!=true){info("Дождитесь ответа на команду");return}
+            hub?.radialSend(activeIds,goal,lightsOnly,dragging && lightDial)
         }else{
             val d=device
             val result=simulate(selected,goal,System.currentTimeMillis())
@@ -186,6 +226,7 @@ class Radial(private val panel:Panel) {
             if(d.on!=result.power && result.power!=null)
                 panel.change(panel.plan.copy(devices=panel.plan.devices.with(owner,d.copy(on=result.power))))
         }
+        if(lightDial && goal.adjustment)return
         switch(Page.ACTIONS)
         if(!panel.live || hub?.simulation==true)info("Применено в деморежиме")
     }
@@ -215,7 +256,7 @@ class Radial(private val panel:Panel) {
     private fun actions():List<Petal>{
         val d=selected
         val petals=mutableListOf<Petal>()
-        val enabled=controllable
+        val enabled=waiting || controllable
         val on=if(forGroup)lamps.any{it.power==true} else d.power==true
         val powerAvailable=if(forGroup)canGroupPower(lamps,!on) else
             d.canPower && d.power!=null && d.kind in listOf(Kind.LIGHT,Kind.KETTLE,Kind.SOCKET) &&
@@ -280,11 +321,12 @@ class Radial(private val panel:Panel) {
     private fun Paintboard.drawCore(){
         val members=mode==Page.MEMBERS
         val groupControl=forGroup
-        circle(center,46.0,0xCFE6DB)
-        circle(center,42.5,if(pressed?.id=="center")INK else TEAL)
+        circle(center,46.0,if(waiting)FAINT else 0xCFE6DB)
+        circle(center,42.5,if(waiting)GRAY else if(pressed?.id=="center")INK else TEAL)
         icon(when{members->"devices";groupControl->"group";else->selected.kind.icon},
             center-Pt(.0,8.0),if(groupControl)24.0 else 29.0,WHITE,1.8)
         val actionName=when{
+            waiting && !groupControl->"Ждём…"
             members->"Команды"
             groupControl->"Состав"
             selected.kind==Kind.KETTLE->selected.data.firstOrNull{it.type=="temperature"}?.value?:"Вода"
@@ -307,11 +349,12 @@ class Radial(private val panel:Panel) {
             val r=(if(pressed?.id==petal.id)23.5 else 27.5)*scale
             if(r<3.0)continue
             circle(pos+Pt(0.0,3.0),r+3,0x180C4735)
-            circle(pos,r+3.0,WHITE);circle(pos,r,petal.fill)
+            val busy=!members && waiting && petal.id in listOf("power","allOn","heat","presets")
+            circle(pos,r+3.0,WHITE);circle(pos,r,if(busy)FAINT else petal.fill)
             if(petal.icon=="palette"){
                 for(j in 0..5)circle(pos+dir(j*60.0)*(r*.31),r*.21,hsvToRgb(j*60.0,72.0,89.0)!!)
                 circle(pos,r*.15,WHITE)
-            }else icon(petal.icon,pos,r*1.03,petal.ink,1.8)
+            }else icon(petal.icon,pos,r*1.03,if(busy)GRAY else petal.ink,1.8)
             if(petal.chip!=null && scale>.90){
                 val dot=pos+Pt(18.0,-18.0)
                 circle(dot,7.5,WHITE);circle(dot,5.5,petal.chip)
@@ -321,7 +364,9 @@ class Radial(private val panel:Panel) {
                 val tag=pos+Pt(.0,40.0)
                 fitted(petal.name,tag,width,14.2,INK,true,.5)
             }
-            hit(petal.id,pos,32.0,petal.action)
+            hit(petal.id,pos,32.0){
+                if(busy)info("Ждём ответ устройства") else petal.action()
+            }
         }
         if(scale>.38)drawCore()
     }
@@ -340,7 +385,7 @@ class Radial(private val panel:Panel) {
         val items=lamps.drop(start).take(chunk).mapIndexed{i,thing->
             val actual=panel.plan.devices.firstOrNull{it.key==thing.id}?.title?:thing.name
             val text=if(lamps.count{it.name==thing.name}>1)(start+i+1).toString()+" · "+actual else actual
-            val offline=thing.online!=true
+            val offline=thing.online!=true || hub?.updates?.state(thing.id)==ChangeState.WAITING
             Petal("member:"+thing.id,text,thing.kind.icon,
                 when{offline->LIGHT;thing.power==true->0xFFE5AB;else->MINT},
                 when{offline->GRAY;thing.power==true->0x805000;else->TEAL},
@@ -375,18 +420,26 @@ class Radial(private val panel:Panel) {
         for(side in listOf(-1,1)){
             val p=center+Pt(35.0*side,54.0)
             circle(p,22.0,MINT);icon(if(side<0)"minus" else "plus",p,20.0,TEAL)
-            hit(if(side<0)"minus" else "plus",p,24.0){index=(index+side).coerceIn(options.indices)}
+            hit(if(side<0)"minus" else "plus",p,24.0){
+                val next=(index+side).coerceIn(options.indices)
+                if(next!=index){index=next;applyLight()}
+            }
             val bound=if(side<0)options.first() else options.last()
-            text(decimal(bound),center+Pt(92.0*side,112.0),14.0,CAPTION,false,.5)
-        }
-        fitted(label,center-Pt(.0,156.0),190.0,19.0,INK,true,.5)
-        pill("apply",if(mode==Page.HEAT)"Далее" else "Применить",.0,145.0,158.0){
-            when(mode){
-                Page.BRIGHT->send(Target(brightness=value.toInt()))
-                Page.WHITE_TEMP->send(Target(kelvin=value.toInt()))
-                else->confirm(Target(heat=value),"Нагреть до "+decimal(value)+" °C?","Проверьте уровень воды")
+            val end=center+Pt(92.0*side,112.0)
+            text(decimal(bound),end,14.0,CAPTION,false,.5)
+            hit(if(side<0)"min" else "max",end,21.0){
+                index=if(side<0)0 else options.lastIndex
+                applyLight()
             }
         }
+        fitted(label,center-Pt(.0,156.0),190.0,19.0,INK,true,.5)
+        if(mode==Page.HEAT)pill("apply","Далее",.0,145.0,158.0){
+            confirm(Target(heat=value),"Нагреть до "+decimal(value)+" °C?","Проверьте уровень воды")
+        }else lightStatus(.0)
+    }
+    private fun Paintboard.lightStatus(x:Double){
+        val note=if(waiting)"Настраиваю…" else "Сразу на лампе"
+        text(note,center+Pt(x,145.0),14.0,GRAY,false,.5)
     }
     private fun Paintboard.colors(){
         fitted(label,center-Pt(.0,157.0),197.0,19.0,INK,true,.5)
@@ -397,7 +450,7 @@ class Radial(private val panel:Panel) {
         val pos=center+Pt(-76.0,145.0)
         circle(pos-Pt(33.0,.0),11.5,rgb)
         text(hexColor(rgb),pos+Pt(18.0,.0),15.0,INK,true,.5)
-        pill("apply","Применить",64.0,145.0,126.0){send(Target(rgb=rgb,preserveLevel=true))}
+        lightStatus(66.0)
     }
     private fun Paintboard.scenes(){
         val presets=lightPresets(lamps)
@@ -458,6 +511,7 @@ class Radial(private val panel:Panel) {
     fun draw(g:Paintboard){
         if(!open)return
         if(!sync()){close();return}
+        if(lightDial && !dragging && state==ChangeState.LATE)switch(Page.ACTIONS)
         controls.clear()
         val now=panel.clock()
         val t=((now-created)/(if(opening)205_000_000.0 else 120_000_000.0)).coerceIn(0.0,1.0)
@@ -481,6 +535,8 @@ class Radial(private val panel:Panel) {
             else if(mode==Page.ACTIONS){
                 ring(actions(),false)
                 val note=when{
+                    waiting -> "Ждём ответ устройства"
+                    state==ChangeState.LATE -> hub?.updates?.heatWarning(selected.id)?:"Нет подтверждения"
                     panel.live && hub?.writable==false -> "Только просмотр"
                     !forGroup && selected.online==false -> "Вне сети"
                     !controllable -> "Обновите данные"

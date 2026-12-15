@@ -50,7 +50,6 @@ data class Segment(val a:Pt, val b:Pt, val axis:Int) {
 
 val wallNames get() = LayoutSpec.active.labels
 val openingNames = listOf("Вход")
-private val spacing get() = LayoutSpec.active.spacing
 
 data class Plan(
     val axes:List<Int> = LayoutSpec.active.axes,
@@ -66,9 +65,10 @@ data class Plan(
         val a=point(x,y); val end=point(r,b)
         return Box(a.x,a.y,end.x-a.x,end.y-a.y)
     }
-    val bounds get() = extra.fold(area(0,0,5,5)){b,e->
-        val x=min(b.x,e.x);val y=min(b.y,e.y)
-        Box(x,y,max(b.r,e.r)-x,max(b.b,e.b)-y)
+    val bounds get():Box {
+        val rects=zones
+        val x=rects.minOf{it.x};val y=rects.minOf{it.y}
+        return Box(x,y,rects.maxOf{it.r}-x,rects.maxOf{it.b}-y)
     }
     val zones get() = LayoutSpec.active.areas.map { (x,y,r,b) -> area(x,y,r,b) } + extra
     fun room(zone:Int) = when { zone==5->2;zone>=6->zone-1;else->zone }
@@ -80,7 +80,7 @@ data class Plan(
     fun position(i:Int,p:Pt):Plan {
         val z=zoneAt(p)
         if(z<0) return this
-        val box=zones[z]; val pos=box.near(p,33.0)
+        val box=zones[z]; val pos=box.near(p,minOf(33.0,box.w/2,box.h/2))
         return copy(devices=devices.with(i,devices[i].copy(zone=z,u=(pos.x-box.x)/box.w,v=(pos.y-box.y)/box.h)))
     }
     fun conflicts(i:Int):Boolean {
@@ -110,16 +110,13 @@ data class Plan(
         }
         return null
     }
-    fun range(i:Int):IntRange {
-        val n=i%6; val base=if(i<6) 0 else 5
-        val lower=if(n==0) -180 else axes[i-1]+spacing[base+n-1]
-        val upper=if(n==5) (if(i<6) 1100 else 1150) else axes[i+1]-spacing[base+n]
-        return lower..upper
-    }
+    fun range(i:Int)=LayoutSpec.geometry.range(axes,i)
     fun wall(i:Int,value:Double):Plan {
-        val v=((value/5).roundToInt()*5).coerceIn(range(i))
-        val next=copy(axes=axes.with(i,v))
-        return if(next.fits()) next else this
+        val sameDirection=if(i<6)0..5 else 6..11
+        val alignment=sameDirection.filter{it!=i}.map{axes[it]}.minByOrNull{abs(it-value)}
+        val snapped=alignment?.takeIf{abs(it-value)<=2.5}?:((value/5).roundToInt()*5)
+        val next=copy(axes=axes.with(i,snapped.coerceIn(range(i))))
+        return if(next.fits())next else this
     }
     fun door(i:Int,d:Door) = copy(doors=doors.with(i,d.copy(width=d.width.coerceIn(35,105),offset=d.offset.coerceIn(0.0,1.0))))
     fun slide(i:Int,p:Pt):Plan {
@@ -128,12 +125,7 @@ data class Plan(
         val t=if(free<.001) .5 else (s.fraction(p)*s.length-9-opening.length*.5)/free
         return door(i,doors[i].copy(offset=t))
     }
-    // Every touching segment shares an axis, so corners cannot separate on drag.
-    val walls:List<Segment> get() {
-        fun h(y:Int,l:Int,r:Int)=Segment(point(l,y),point(r,y),y+6)
-        fun v(x:Int,t:Int,b:Int)=Segment(point(x,t),point(x,b),x)
-        return LayoutSpec.active.lines.map { (axis,a,b) -> if(axis<6) v(axis,a,b) else h(axis-6,a,b) }
-    }
+    val walls get()=LayoutSpec.geometry.walls(this)
     val gates get() = walls.take(5)+extra.mapIndexed{i,b->
         when(doors[5+i].side) {
             0 -> Segment(b.at(.0,.0),b.at(1.0,.0),6)
@@ -142,7 +134,7 @@ data class Plan(
             else -> Segment(b.at(.0,.0),b.at(.0,1.0),0)
         }
     }
-    fun valid():Boolean = axes.size==12 && axes.indices.all{axes[it] in range(it)} &&
+    fun valid():Boolean = LayoutSpec.geometry.valid(axes) &&
         rooms.size==5+extra.size && rooms.all{it.isNotBlank() && it.length<=32} && doors.size==rooms.size &&
         doors.all{it.width in 35..105 && it.offset in 0.0..1.0 && it.side in 0..3} && devices.size<=1024 &&
         devices.all{it.name.isNotBlank() && it.name.length<=96 && it.zone in -1..(5+extra.size) && it.u in 0.0..1.0 && it.v in 0.0..1.0 && it.key.length<=256 && it.alias.length<=32 && it.lastZone in -1..(5+extra.size)} &&

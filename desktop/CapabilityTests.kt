@@ -157,6 +157,26 @@ fun capabilityTests(verify:(String,Boolean)->Unit){
     transport.heating=false;transport.autoStart=true;transport.posts.clear()
     api.command(write,get(),Target(heat=75.0))
     verify("auto start no duplicate on",transport.heating && transport.posts.size==1)
+    transport.heating=false;transport.autoStart=false;transport.posts.clear()
+    transport.target=40.0;transport.ignoreSetting=true
+    verify("40 returned for 100 never triggers an extra start",refuse(100.0) && !transport.heating &&
+        transport.states().single().get("value").asInt==100)
+    transport.ignoreSetting=false;transport.posts.clear()
+    api.command(write,get(),Target(heat=100.0))
+    val hottest=transport.states().first()
+    verify("absolute 100 C reaches kettle before power",hottest.get("value").toString()=="100" &&
+        !hottest.get("relative").asBoolean && transport.target==100.0 && transport.heating)
+    transport.posts.clear()
+    api.command(write,get(),Target(heat=100.0))
+    verify("100 during heating never cycles power",transport.states().single().get("value").asInt==100)
+    val pendingHeat=DeviceUpdates{0L}
+    pendingHeat.expect(listOf(first),Target(heat=100.0))
+    val hot=get()
+    pendingHeat.observe(hot.copy(heat=hot.heat?.copy(setting=40.0)))
+    verify("wrong heat target stays visible",pendingHeat.heatWarning(hot.id)=="Задано 40 °C вместо 100 °C")
+    pendingHeat.observe(hot)
+    verify("heat warning clears on actual confirmation",pendingHeat.heatWarning(hot.id)==null &&
+        pendingHeat.state(hot.id)==ChangeState.READY)
     val raw=Plan().link(house.devices)
     val grouped=raw.grouped(null,"Плафон",lights.map{it.id})!!
     verify("v2 migration",Storage.decode(v2Bytes(raw))==raw)
