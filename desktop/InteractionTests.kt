@@ -96,6 +96,17 @@ fun interactionTests(folder:File,verify:(String,Boolean)->Unit){
         verify("quick move through centre from 40 to 100 reaches maximum",hub.data["test-pot"]?.heat?.setting==100.0)
         press("heat");press("min");press("max");press("apply");press("confirm")
         verify("tap on maximum caption selects 100",hub.data["test-pot"]?.heat?.setting==100.0)
+        // Android can dispatch successive taps between two draw calls.
+        fun fastTap(id:String){
+            val spot=checkNotNull(menu.spot(id))
+            panel.press(spot);panel.release(spot)
+        }
+        press("heat");press("min")
+        fastTap("max");fastTap("apply");settle();press("confirm")
+        verify("100 C after quick taps without redraw",hub.data["test-pot"]?.heat?.setting==100.0)
+        press("heat");press("max")
+        fastTap("min");fastTap("apply");settle();press("confirm")
+        verify("40 C must not use a previous boiling target",hub.data["test-pot"]?.heat?.setting==40.0)
         outside()
         panel.select(Mode.DEVICES)
         val eye=Pt(1201.0,241.0)
