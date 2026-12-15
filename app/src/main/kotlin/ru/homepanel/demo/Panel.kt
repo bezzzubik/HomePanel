@@ -33,7 +33,8 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
         if(!live)return ChangeState.READY
         return plan.group(d.key)?.let{updates.state(it.ids)}?:updates.state(d.key)
     }
-    val repaintAfter get()=cloud?.updates?.repaintAfter
+    val repaintAfter get()=if(radial.previewing)minOf(100L,cloud?.updates?.repaintAfter?:100L)
+        else cloud?.updates?.repaintAfter
     fun visual(d:Device):Device {
         plan.group(d.key)?.let{g->
             val items=g.ids.mapNotNull{cloud?.data?.get(it)}
@@ -273,7 +274,8 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
     fun cancel(){if(drag==Drag.ORBIT)radial.cancelGesture();if(drag==Drag.LIST)motion.stop();draft=null;button=null;drag=null;tap=null;ghost=null;dropAllowed=true;moved=false}
     fun press(p:Pt) {
         cancel();down=p;pan0=cam.pan
-        if(radial.open){drag=Drag.ORBIT;radial.down(p);return}
+        val stop=cloud?.playing!=null && effectStopButton.contains(p)
+        if(radial.open && !stop){drag=Drag.ORBIT;radial.down(p);return}
         val coasting=motion.animating
         motion.stop()
         val b=hits.lastOrNull{it.box.contains(p)}

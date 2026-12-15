@@ -310,23 +310,35 @@ class Yandex(private val wire:Wire=Tls,private val clock:()->Long=System::curren
             !canGroupPower(items,on))throw Problem("Нельзя переключить всю группу")
         return post(session,items,target)
     }
-    private fun post(session:Session,items:List<Thing>,target:Target):Set<String> {
+    fun effect(session:Session,lamps:List<Thing>,frames:List<LightFrame>):Set<String>{
+        if(lamps.size!=frames.size || lamps.isEmpty() || lamps.any{it.home!=lamps[0].home} ||
+            lamps.distinctBy{it.id}.size!=lamps.size)throw Problem("Проверьте состав группы")
+        return postActions(session,lamps,lamps.mapIndexed{i,d->frames[i].targets(d)})
+    }
+    private fun post(session:Session,items:List<Thing>,target:Target)=
+        postActions(session,items,List(items.size){listOf(target)})
+
+    private fun postActions(session:Session,items:List<Thing>,goals:List<List<Target>>):Set<String> {
         if(!session.write)throw Problem("Разрешён только просмотр")
         val devices=JsonArray()
-        for(d in items){
-            target.checkFor(d,clock())
-            devices.add(JsonObject().apply{
-                addProperty("id",d.id)
-                add("actions",JsonArray().apply{add(target.action(d))})
-            })
+        for((i,d) in items.withIndex()){
+            val actions=JsonArray()
+            for(goal in goals[i]){
+                goal.checkFor(d,clock())
+                actions.add(goal.action(d))
+            }
+            devices.add(JsonObject().apply{addProperty("id",d.id);add("actions",actions)})
         }
         val payload=JsonObject().apply{add("devices",devices)}
         val reply=call("$API/devices/actions",session,payload.toString())
         val responses=reply.items("devices").groupBy{it.str("id")}
-        return items.filter{d->
-            responses[d.id]?.singleOrNull()?.items("capabilities")?.singleOrNull{
-                it.str("type")==target.type(d) && it.obj("state")?.str("instance")==target.instance(d)
-            }?.obj("state")?.obj("action_result")?.str("status")=="DONE"
+        return items.filterIndexed{i,d->
+            val replies=responses[d.id]?.singleOrNull()?.items("capabilities").orEmpty()
+            goals[i].all{goal->
+                replies.singleOrNull{
+                    it.str("type")==goal.type(d) && it.obj("state")?.str("instance")==goal.instance(d)
+                }?.obj("state")?.obj("action_result")?.str("status")=="DONE"
+            }
         }.map{it.id}.toSet()
     }
     fun command(session:Session,d:Thing,target:Target,stillActive:()->Boolean={true}) {

@@ -3,6 +3,7 @@ package ru.homepanel.demo
 private const val X=842.0
 private const val W=386.0
 private const val CX=1035.0
+internal val effectStopButton=Box(1108.0,126.0,120.0,46.0)
 
 private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
     val plan get()=panel.plan
@@ -60,7 +61,9 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
                 panel.adding=true
             }
         }
-        else {circle(Pt(1204.0,150.0),22.0,MINT);text(rows.size.toString(),Pt(1204.0,150.0),20.0,GREEN,true,.5)}
+        else if(panel.cloud?.playing!=null){
+            button(effectStopButton,"Стоп","fire",0xFFE6C9,0x923819,16.0){panel.cloud?.stopEffect()}
+        }else {circle(Pt(1204.0,150.0),22.0,MINT);text(rows.size.toString(),Pt(1204.0,150.0),20.0,GREEN,true,.5)}
         if(rows.isEmpty() && !edit && list.isNotEmpty()) {
             icon("eyeOff",Pt(CX,339.0),52.0,GRAY)
             text("Все значки скрыты",Pt(CX,399.0),22.0,INK,true,.5)
@@ -102,6 +105,7 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
                 val value=when{
                     state==ChangeState.WAITING->group?.let{panel.cloud?.updates?.progress(it.ids,true)}?:"Ждём…"
                     state==ChangeState.LATE->"Проверить"
+                    panel.cloud?.effectOn(group?.ids?:listOf(d.key))==true->"Огонь"
                     group!=null->panel.cloud?.groupSummary(group)?:"—"
                     t==null || t.error.isNotBlank()->"Нет данных"
                     t.readAt==0L->"Запрос…"
