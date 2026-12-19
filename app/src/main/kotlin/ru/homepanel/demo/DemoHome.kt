@@ -19,7 +19,7 @@ fun practiceHouse(now:Long):Home {
     val lamps=(1..5).map(::light)
     val pot=Thing("test-pot","Чайник",PRACTICE_HOME,"Кухня","devices.types.cooking.kettle",
         true,false,true,null,listOf(Reading("Вода сейчас","41,2 °C",now,"temperature")),null,0,now,
-        heat=WaterHeat(40.0,100.0,5.0,80.0))
+        heat=WaterHeat(40.0,100.0,5.0,80.0),canKeepWarm=true,keepWarm=false)
     val sensor=Thing("test-sensor","Климат",PRACTICE_HOME,"Спальня","devices.types.sensor",
         true,null,false,null,listOf(Reading("Температура","22,6 °C",now,"temperature")),null,0,now)
     val motion=Thing("test-motion","Движение",PRACTICE_HOME,"Коридор","devices.types.sensor.motion",
@@ -44,5 +44,5 @@ fun simulate(d:Thing,target:Target?,now:Long):Thing {
     tone.rgb?.let{facts+=Reading("Цвет",hexColor(it),now,"color")}
     tone.kelvin?.let{facts+=Reading("Белый свет","$it К",now,"temperature_k")}
     tone.scene?.let{facts+=Reading("Режим света",lightSceneName(it),now,"scene")}
-    return d.copy(power=power,heat=heat,tone=tone,dimmer=dim,data=facts,readAt=now)
+    return d.copy(power=power,heat=heat,keepWarm=target?.keepWarm?:d.keepWarm,tone=tone,dimmer=dim,data=facts,readAt=now)
 }

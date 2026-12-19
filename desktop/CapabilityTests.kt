@@ -11,6 +11,9 @@ import java.util.zip.CRC32
 private class DeviceWire:Wire {
     var target=60.0
     var heating=false
+    var warm:Boolean?=null
+    var reportWarm=true
+    var lowWater=false
     var returnTarget=true
     var blocked=false
     var haveProbe=true
@@ -25,8 +28,13 @@ private class DeviceWire:Wire {
     val posts=mutableListOf<List<JsonObject>>()
     private fun kettle(id:String):String {
         val probe=if(haveProbe)"""{"type":"devices.properties.float","parameters":{"instance":"temperature","unit":"unit.temperature.celsius"},"state":{"instance":"temperature","value":33.7}}""" else ""
+        val hold=warm?.let{
+            val value=if(reportWarm)"""{"instance":"keep_warm","value":$it}""" else "null"
+            """{"type":"devices.capabilities.toggle","parameters":{"instance":"keep_warm"},"state":$value},"""
+        }.orEmpty()
+        val low=if(lowWater)"""{"type":"devices.properties.event","state":{"instance":"water_level","value":"low"}},""" else ""
         val state=if(returnTarget)"""{"instance":"temperature","value":$target}""" else "null"
-        return """{"status":"ok","id":"$id","state":"online","properties":[$probe],"capabilities":[
+        return """{"status":"ok","id":"$id","state":"online","properties":[$low$probe],"capabilities":[$hold
             {"type":"devices.capabilities.on_off","state":{"instance":"on","value":$heating}},
             {"type":"devices.capabilities.toggle","state":{"instance":"controls_locked","value":$blocked}},
             {"type":"devices.capabilities.range","parameters":{"instance":"temperature","random_access":$allowRandom,
@@ -69,6 +77,7 @@ private class DeviceWire:Wire {
                     if(autoStart)heating=true
                     if(stopOnSet)heating=false
                 }
+                if(instance=="keep_warm")warm=state.get("value").asBoolean
                 if(instance=="on"){
                     heating=state.get("value").asBoolean
                     if(separateBoil && heating)target=100.0
@@ -212,6 +221,50 @@ fun capabilityTests(verify:(String,Boolean)->Unit){
     pendingHeat.observe(hot)
     verify("heat warning clears on actual confirmation",pendingHeat.heatWarning(hot.id)==null &&
         pendingHeat.state(hot.id)==ChangeState.READY)
+    val hold=Target(keepWarm=true)
+    val stopHold=Target(keepWarm=false)
+    fun noHold(item:Thing,goal:Target=hold)=runCatching{api.command(write,item,goal)}.isFailure
+    verify("no hold fallback on unsupported devices",!first.canKeepWarm && first.warmChoices.isEmpty() &&
+        noHold(first) && noHold(a) && transport.posts.isEmpty())
+    transport.heating=false;transport.target=80.0;transport.warm=false
+    val offered=get()
+    verify("kettle native keep_warm toggle parsed",offered.keepWarm==false && offered.warmChoices==listOf(true))
+    verify("hold rejects read-only, stale, offline and mixed targets",runCatching{api.command(read,offered,hold)}.isFailure &&
+        noHold(offered.copy(readAt=0)) && noHold(offered.copy(online=false)) &&
+        noHold(offered,Target(heat=80.0,keepWarm=true)) && noHold(offered,Target(on=true,keepWarm=true)))
+    transport.blocked=true
+    verify("lock on preflight prevents hold",noHold(offered))
+    transport.blocked=false;transport.lowWater=true
+    verify("low water on preflight prevents hold",noHold(offered))
+    transport.lowWater=false;transport.warm=null
+    verify("lost capability prevents hold",noHold(offered))
+    transport.warm=false
+    verify("cancelled hold performs no writes",runCatching{api.command(write,offered,hold){false}}.isFailure && transport.posts.isEmpty())
+    transport.failId=pot.id
+    verify("hold refusal never falls back to power",noHold(offered) && transport.posts.size==1 && !transport.heating)
+    transport.failId="";transport.posts.clear()
+    api.command(write,offered,hold)
+    val toggle=transport.posts.single().single().getAsJsonArray("actions").single().asJsonObject
+    val set=transport.states().single()
+    verify("only native boolean toggle sent",toggle.get("type").asString=="devices.capabilities.toggle" &&
+        set.get("instance").asString=="keep_warm" && set.get("value").asJsonPrimitive.isBoolean &&
+        set.get("value").asBoolean && !set.has("relative") && !transport.heating && transport.target==80.0)
+    val pendingWarm=DeviceUpdates{0L}
+    pendingWarm.expect(listOf(offered),hold);pendingWarm.observe(offered)
+    transport.reportWarm=false
+    val unknown=get()
+    pendingWarm.observe(unknown)
+    verify("absent toggle state is never confirmation",unknown.canKeepWarm && unknown.keepWarm==null &&
+        unknown.warmChoices==listOf(true,false) && pendingWarm.state(pot.id)==ChangeState.WAITING)
+    transport.reportWarm=true
+    pendingWarm.observe(get())
+    verify("keep warm confirmed by fresh state",pendingWarm.state(pot.id)==ChangeState.READY && hold.observed(get()))
+    api.command(write,offered,hold)
+    verify("already holding requires no repeat",transport.posts.size==1)
+    transport.blocked=true
+    api.command(write,get(),stopHold)
+    verify("stop hold remains possible when locked",stopHold.observed(get()) && transport.posts.size==2 &&
+        !transport.states().last().get("value").asBoolean && !transport.heating)
     val raw=Plan().link(house.devices)
     val grouped=raw.grouped(null,"Плафон",lights.map{it.id})!!
     verify("v2 migration",Storage.decode(v2Bytes(raw))==raw)

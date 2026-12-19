@@ -80,14 +80,14 @@ fun commonWhites(lamps:List<Thing>):IntRange?{
 // wire representation for every lamp in a chandelier.
 data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=null,
                   val kelvin:Int?=null,val heat:Double?=null,val scene:String?=null,
-                  val preserveLevel:Boolean=false,val hsvLevel:Int?=null) {
+                  val preserveLevel:Boolean=false,val hsvLevel:Int?=null,val keepWarm:Boolean?=null) {
     // Keep 100 °C as the expected result, but start a normal boil with just
     // the power command. A numeric setpoint can select the keep-warm mode.
     val boil get()=heat==100.0
     private val powerCommand get()=if(boil)true else on
     fun checkFor(d:Thing,now:Long) {
         if(!d.fresh(now) || d.online!=true)throw Problem("Сначала обновите состояние")
-        if(listOf(on,brightness,rgb,kelvin,heat,scene).count{it!=null}!=1)throw Problem("Некорректная команда")
+        if(listOf(on,brightness,rgb,kelvin,heat,scene,keepWarm).count{it!=null}!=1)throw Problem("Некорректная команда")
         if(scene!=null && (d.kind!=Kind.LIGHT || !validSceneId(scene) || scene !in d.tone.scenes))
             throw Problem("Лампа не поддерживает этот режим света")
         if(on!=null && (!d.canPower || d.power==null || d.kind !in listOf(Kind.LIGHT,Kind.SOCKET,Kind.KETTLE)))
@@ -102,16 +102,20 @@ data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=nul
             throw Problem("Температура света вне диапазона")
         if(heat!=null && (d.kind!=Kind.KETTLE || d.heat?.accepts(heat)!=true || !d.canPower || d.power==null))
             throw Problem("Нагрев до этой температуры недоступен")
-        if(d.kind==Kind.KETTLE && (heat!=null || on==true) && d.heatBlocked)
+        if(keepWarm!=null && (d.kind!=Kind.KETTLE || !d.canKeepWarm))
+            throw Problem("Чайник не передал функцию удержания температуры")
+        if(d.kind==Kind.KETTLE && (heat!=null || on==true || keepWarm==true) && d.heatBlocked)
             throw Problem("Проверьте уровень воды и блокировку чайника")
         if(boil && d.power==true)throw Problem("Для кипячения сначала выключите нагрев")
     }
     fun type(d:Thing)=when{
+        keepWarm!=null->"devices.capabilities.toggle"
         powerCommand!=null->"devices.capabilities.on_off"
         rgb!=null || kelvin!=null || scene!=null || brightness!=null && d.dimmer?.hsv!=null->"devices.capabilities.color_setting"
         else->"devices.capabilities.range"
     }
     fun instance(d:Thing)=when{
+        keepWarm!=null->"keep_warm"
         powerCommand!=null->"on"
         scene!=null->"scene"
         brightness!=null && d.dimmer?.hsv!=null->"hsv"
@@ -124,6 +128,7 @@ data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=nul
         val state=JsonObject().apply{
             addProperty("instance",instance(d))
             when {
+                keepWarm!=null -> addProperty("value",keepWarm)
                 powerCommand!=null -> addProperty("value",powerCommand)
                 scene!=null -> addProperty("value",scene)
                 kelvin!=null -> addProperty("value",kelvin)
@@ -152,6 +157,7 @@ data class Target(val on:Boolean?=null,val brightness:Int?=null,val rgb:Int?=nul
         return JsonObject().apply{addProperty("type",this@Target.type(d));add("state",state)}
     }
     fun observed(d:Thing):Boolean= d.online==true && when{
+        keepWarm!=null -> d.kind==Kind.KETTLE && d.canKeepWarm && d.keepWarm==keepWarm
         on!=null -> d.power==on
         scene!=null -> d.tone.scene==scene
         brightness!=null -> d.dimmer?.level==brightness

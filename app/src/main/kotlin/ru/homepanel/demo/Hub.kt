@@ -493,6 +493,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             }
             if(d.data.isEmpty())append("\nПоказания пока недоступны")
             if(d.kind==Kind.KETTLE){
+                append("\n"+d.warmStatus)
                 if(d.data.none{it.type=="temperature"})append("\nЧайник не передал температуру воды.")
                 if(d.heat==null)append("\nНет доступного диапазона нагрева в °C.")
                 else if(d.heatBlocked)append("\nПроверьте уровень воды и блокировку чайника.")
@@ -528,7 +529,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 return
             }
             val note=if(group==null)"" else if(partial)" · "+items.size+" из "+members.size else " · "+memberText(group)
-            val warning=if(d.kind==Kind.KETTLE && target.on!=false)"\nПроверьте, что в чайнике достаточно воды." else ""
+            val warning=if(d.kind==Kind.KETTLE && target.on!=false && target.keepWarm!=false)"\nПроверьте, что в чайнике достаточно воды." else ""
             host.confirm(question+" для «"+name+"»"+note+" в доме «"+title+"»?"+warning){
                 if(ready())request(ids,group,target) else host.notice("Доступность устройств изменилась")
             }
@@ -563,6 +564,10 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                         else "Начать нагрев до "+decimal(it)+" °C")
                 }
             }
+        }
+        if(enabled && group==null)for(warm in d.warmChoices){
+            val title=if(warm)"Включить удержание температуры" else "Выключить удержание температуры"
+            option(title){apply(Target(keepWarm=warm),title)}
         }
         if(enabled && items.all{it.kind==Kind.LIGHT}){
             val brightness=commonBrightness(items)
@@ -865,7 +870,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             if(!s.write){feedback("Разрешён только просмотр");return}
             if(group!=null){
                 val ok=when {
-                    target.heat!=null -> false
+                    target.heat!=null || target.keepWarm!=null -> false
                     target.on!=null -> groupPowerAllowed(items,target.on==true)
                     else -> items.all{it.kind==Kind.LIGHT}
                 }
