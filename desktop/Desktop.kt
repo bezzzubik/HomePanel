@@ -111,6 +111,20 @@ class WindowPanel(private val file:File):JPanel(),Platform {
             Files.move(temp.toPath(),into.toPath(),StandardCopyOption.REPLACE_EXISTING)
         }.onFailure{notice("Не удалось сохранить расстановку")}
     }
+    private fun snapshot(key:String)=File(file.parentFile,file.name+"."+digest(key)+".copy")
+    override fun readSnapshot(key:String)=snapshot(key).takeIf{it.exists()}?.let{
+        runCatching{require(it.length()<=2_000_000);it.readBytes()}.getOrElse{ByteArray(0)}
+    }
+    override fun writeSnapshot(key:String,bytes:ByteArray):Boolean {
+        val dest=snapshot(key)
+        dest.parentFile?.mkdirs()
+        val tmp=Files.createTempFile(dest.absoluteFile.parentFile.toPath(),"layout-",".tmp")
+        try {
+            Files.write(tmp,bytes)
+            Files.move(tmp,dest.toPath(),StandardCopyOption.REPLACE_EXISTING)
+            return true
+        }finally{Files.deleteIfExists(tmp)}
+    }
     override fun promptId(value:String,done:(String)->Unit){
         input("Client ID Яндекс OAuth · вход до закрытия окна",value,done)
     }

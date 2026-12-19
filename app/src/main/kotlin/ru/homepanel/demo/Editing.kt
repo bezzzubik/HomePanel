@@ -4,7 +4,7 @@ import kotlin.math.*
 
 data class Divider(val zone:Int,val u:Double=.5,val v:Double=.5,val size:Double=.66,
                    val vertical:Boolean=false,val gap:Boolean=false){
-    fun valid(n:Int)=zone in 0..5+n && u in 0.0..1.0 && v in 0.0..1.0 && size in .2..1.0
+    fun valid(lastZone:Int)=zone in 0..lastZone && u in 0.0..1.0 && v in 0.0..1.0 && size in .2..1.0
     fun fit():Divider {
         val x=if(vertical).07 else size/2
         val y=if(vertical)size/2 else .07
@@ -20,6 +20,8 @@ fun Box.overlaps(q:Box)=x<q.r && q.x<r && y<q.b && q.y<b
 fun Plan.fits():Boolean {
     val rects=zones
     if(rects.indices.any{i->(0 until i).any{rects[i].overlaps(rects[it])}})return false
+    if(tiles!=null)return rects.all{it.x in -1500.0..2400.0 && it.y in -1500.0..2400.0 &&
+        it.w in 40.0..1800.0 && it.h in 40.0..1800.0 && it.r<=2600 && it.b<=2600}
     return extra.indices.all{i->
         val r=extra[i]
         r.x in -650.0..1550.0 && r.y in -650.0..1550.0 && r.w in 110.0..950.0 && r.h in 110.0..950.0 &&
@@ -34,26 +36,32 @@ fun Plan.setBox(i:Int,b:Box):Plan{
     return if(edited.fits())edited else this
 }
 fun Plan.addRoom(name:String):Plan?{
-    if(extra.size>=12)return null
+    if(rooms.size>=17)return null
     val all=zones
-    val anchors=(listOf(point(4,2))+all.flatMap{listOf(Pt(it.r,it.y),Pt(it.x,it.b),Pt(it.r,it.b))}).distinct()
+    val anchors=((if(tiles==null)listOf(point(4,2)) else if(all.isEmpty())listOf(Pt(.0,.0)) else emptyList())+all.flatMap{listOf(Pt(it.r,it.y),Pt(it.x,it.b),Pt(it.r,it.b))}).distinct()
     for(size in listOf(220.0,160.0,115.0)) {
         val candidates=anchors+all.flatMap{listOf(Pt(it.x-size,it.y),Pt(it.x,it.y-size))}
         for(pos in candidates){
-            val next=copy(extra=extra+Box(pos.x,pos.y,size,size),rooms=rooms+name.trim().ifBlank{"Комната"}.take(24),doors=doors+Door(width=60))
+            val b=Box(pos.x,pos.y,size,size)
+            val next=copy(extra=if(tiles==null)extra+b else extra,tiles=tiles?.plus(Tile(rooms.size,-1,b)),
+                rooms=rooms+name.trim().ifBlank{"Комната"}.take(24),doors=doors+Door(width=60))
             if(next.fits())return next
         }
     }
     return null
 }
 fun Plan.removeRoom(i:Int):Plan{
-    if(i !in 5 until rooms.size)return this
-    val z=zone(i)
-    fun newZone(old:Int)=when{old==z->-1;old>z->old-1;else->old}
-    return copy(extra=extra.filterIndexed{j,_->j!=i-5},rooms=rooms.filterIndexed{j,_->j!=i},
-        doors=doors.filterIndexed{j,_->j!=i},
-        devices=devices.map{it.copy(zone=newZone(it.zone),lastZone=newZone(it.lastZone))},
-        dividers=dividers.filter{it.zone!=z}.map{it.copy(zone=newZone(it.zone))})
+    if(i !in rooms.indices)return this
+    val p=if(tiles==null && i<5)freeLayout() else this
+    val remap=IntArray(p.zones.size)
+    var kept=0
+    for(j in remap.indices)remap[j]=if(p.room(j)==i)-1 else kept++
+    fun newZone(z:Int)=if(z<0)-1 else remap[z]
+    return p.copy(extra=p.extra.filterIndexed{j,_->j!=i-5},rooms=p.rooms.filterIndexed{j,_->j!=i},
+        doors=p.doors.filterIndexed{j,_->j!=i},
+        tiles=p.tiles?.filter{it.room!=i}?.map{if(it.room>i)it.copy(room=it.room-1) else it},
+        devices=p.devices.map{it.copy(zone=newZone(it.zone),lastZone=newZone(it.lastZone))},
+        dividers=p.dividers.filter{newZone(it.zone)>=0}.map{it.copy(zone=newZone(it.zone))})
 }
 fun Plan.seat(index:Int,z:Int):Plan? {
     if(z !in zones.indices)return null

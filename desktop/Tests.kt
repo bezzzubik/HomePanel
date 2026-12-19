@@ -167,6 +167,7 @@ fun main(args:Array<String>){
             comparison.getRGB(at.x.toInt()+14,at.y.toInt()))
     }
     wallTests(::verify)
+    layoutTests(::verify)
     releaseTests(folder,::verify)
     updateTests(folder,::verify)
     integrationTests(folder,::verify)
