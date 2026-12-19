@@ -109,7 +109,8 @@ data class Dimmer(val low:Int,val high:Int,val step:Int,val level:Int?,val hsv:H
 data class Thing(val id:String,val name:String,val home:String,val room:String,val type:String,
                  val online:Boolean?,val power:Boolean?,val canPower:Boolean,val dimmer:Dimmer?,
                  val data:List<Reading>,val motion:Boolean?,val lastMotion:Long,val readAt:Long=0L,val error:String="",
-                 val tone:LightTone=LightTone(),val heat:WaterHeat?=null,val heatBlocked:Boolean=false) {
+                 val tone:LightTone=LightTone(),val heat:WaterHeat?=null,val heatBlocked:Boolean=false,
+                 val canKeepWarm:Boolean=false,val keepWarm:Boolean?=null) {
     val kind get()=when {
         type.startsWith("devices.types.light")->Kind.LIGHT
         type.contains("kettle")->Kind.KETTLE
@@ -117,6 +118,14 @@ data class Thing(val id:String,val name:String,val home:String,val room:String,v
         type.contains("motion") || type.contains("presence") || motion!=null->Kind.MOTION
         type.contains("sensor") || data.any{it.type=="temperature"} ->Kind.SENSOR
         else ->Kind.OTHER
+    }
+    val warmChoices get()=if(kind!=Kind.KETTLE || !canKeepWarm)emptyList() else
+        listOf(true,false).filter{it!=keepWarm && (!it || !heatBlocked)}
+    val warmStatus get()=when{
+        !canKeepWarm->"Удержание недоступно через Яндекс"
+        keepWarm==null->"Удержание · нет данных"
+        keepWarm->"Удержание включено"
+        else->"Удержание выключено"
     }
     val summary get()=when{
         error.isNotEmpty()->"Нет данных"
@@ -156,11 +165,20 @@ private fun parseThing(raw:JsonObject,base:Thing?,room:String,home:String,now:Lo
     var hsvState:Hsv?=null
     var tone=LightTone(); var heat:WaterHeat?=null;var blocked=false
     val values=mutableListOf<Reading>()
-    for(item in raw.items("properties")+raw.items("capabilities")){
+    val caps=raw.items("capabilities")
+    val warm=if(kind.contains("kettle"))caps.singleOrNull{cap->
+        val name=cap.obj("parameters")?.str("instance").orEmpty()
+        val reported=cap.obj("state")?.str("instance").orEmpty()
+        cap.str("type")=="devices.capabilities.toggle" &&
+            name.ifBlank{reported}=="keep_warm" && reported.ifBlank{name}=="keep_warm"
+    }else null
+    val enabled=warm?.obj("state")?.get("value")?.takeIf{it.isJsonPrimitive && it.asJsonPrimitive.isBoolean}?.asBoolean
+    for(item in raw.items("properties")+caps){
         val type=item.str("type")
         val params=item.obj("parameters")
         val state=item.obj("state")
         val instance=state?.str("instance")?.ifBlank{null} ?: params?.str("instance").orEmpty()
+        if(instance=="keep_warm")continue // Shown separately from measured water and setpoint.
         if(type==POWER)canPower=true
         val time=((item.num("last_updated")?:state?.num("last_updated")?:0.0)*1000).toLong()
         val absolute=params?.str("random_access")!="false"
@@ -241,7 +259,8 @@ private fun parseThing(raw:JsonObject,base:Thing?,room:String,home:String,now:Lo
     }
     val online=when(raw.str("state")){"online"->true;"offline"->false;else->null}
     return Thing(id,raw.str("name").clean().ifBlank{base?.name?:"Устройство"},home,room,kind,online,power,canPower,
-        dim,values,motion,last,now,tone=tone,heat=heat,heatBlocked=blocked)
+        dim,values,motion,last,now,tone=tone,heat=heat,heatBlocked=blocked,
+        canKeepWarm=warm!=null,keepWarm=enabled)
 }
 
 class Yandex(private val wire:Wire=Tls,private val clock:()->Long=System::currentTimeMillis) {
@@ -344,7 +363,15 @@ class Yandex(private val wire:Wire=Tls,private val clock:()->Long=System::curren
     fun command(session:Session,d:Thing,target:Target,stillActive:()->Boolean={true}) {
         if(!session.write)throw Problem("Разрешён только просмотр")
         target.checkFor(d,clock())
-        if(target.heat!=null){
+        if(target.keepWarm!=null){
+            // Only the native toggle. Never emulate holding by cycling power.
+            val before=detail(session,d)
+            target.checkFor(before,clock())
+            if(!stillActive())throw Problem("Изменение удержания отменено")
+            if(target.observed(before))return
+            if(before.id !in post(session,listOf(before),target))
+                throw Problem("Чайник не подтвердил изменение удержания")
+        }else if(target.heat!=null){
             // A failed temperature command must never fall back to a normal boil.
             val before=detail(session,d)
             target.checkFor(before,clock())

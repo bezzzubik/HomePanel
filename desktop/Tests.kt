@@ -159,7 +159,10 @@ fun main(args:Array<String>){
         send(MouseEvent.MOUSE_RELEASED,to.x.toInt(),to.y.toInt())
         val stored=Storage.decode(temp.readBytes())!!
         verify("desktop drag and file save",stored.devices.first().zone==5)
+        verify("desktop manual snapshot written",view.writeSnapshot("demo",Storage.encode(demo)))
         val window2=WindowPanel(temp)
+        verify("desktop copy separate from automatic progress",window2.readSnapshot("demo")?.let{Storage.decode(it)}==demo &&
+            window2.readSnapshot("other")==null)
         paint(window2)
         val comparison=Panel(stored,prompts){}.render()
         val at=Camera().screen(stored.where(stored.devices.first()))
@@ -167,6 +170,7 @@ fun main(args:Array<String>){
             comparison.getRGB(at.x.toInt()+14,at.y.toInt()))
     }
     wallTests(::verify)
+    layoutTests(::verify)
     releaseTests(folder,::verify)
     updateTests(folder,::verify)
     integrationTests(folder,::verify)

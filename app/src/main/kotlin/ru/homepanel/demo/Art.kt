@@ -126,6 +126,7 @@ fun Paintboard.deviceBadge(d:Device,p:Pt,r:Double,selected:Boolean=false,onMap:B
 }
 
 class Camera {
+    var editingRooms=false
     var zoom=1.0
         private set
     var pan=Pt(0.0,0.0)
@@ -143,7 +144,7 @@ class Camera {
         pan=Pt(move.x.coerceIn(-x,x),move.y.coerceIn(-y,y))
     }
     fun magnify(p:Pt,factor:Double) {
-        val prev=zoom; zoom=(zoom*factor).coerceIn(1.0,3.8)
+        val prev=zoom; zoom=(zoom*factor).coerceIn(if(editingRooms).45 else 1.0,3.8)
         if(zoom==1.0) reset() else shift(p-center-(p-center-pan)*(zoom/prev))
     }
 }

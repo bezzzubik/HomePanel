@@ -89,6 +89,11 @@ class MainActivity: Activity(), Platform {
     override fun storePlan(home:String,plan:Plan){
         store.edit().putString(options.profilePrefix+"map."+digest(home),Base64.encodeToString(Storage.encode(plan),Base64.NO_WRAP)).apply()
     }
+    override fun readSnapshot(key:String)=store.getString(options.profilePrefix+"snapshot."+key,null)?.let{
+        runCatching{Base64.decode(it,Base64.DEFAULT)}.getOrElse{ByteArray(0)}
+    }
+    override fun writeSnapshot(key:String,bytes:ByteArray)=
+        store.edit().putString(options.profilePrefix+"snapshot."+key,Base64.encodeToString(bytes,Base64.NO_WRAP)).commit()
     private fun key():SecretKey {
         val name="HomePanel.Yandex.2"
         val vault=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}

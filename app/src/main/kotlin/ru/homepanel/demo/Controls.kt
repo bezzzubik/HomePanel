@@ -56,7 +56,7 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
         if(edit && panel.free>0)panel.hit(Box(X,166.0,236.0,34.0)){panel.unplaced()}
         if(edit && live)button(Box(1050.0,126.0,110.0,46.0),"Группы",bg=MINT,tint=GREEN,size=16.0){panel.cloud?.groupsMenu()}
         if(edit)button(Box(1168.0,126.0,60.0,54.0),symbol=if(live)"move" else "plus",bg=GREEN,tint=WHITE){
-            if(live)panel.unplaced() else{
+            if(live)panel.unplaced() else if(plan.rooms.isEmpty())panel.actions.notice("Сначала добавьте комнату в планировке") else{
                 panel.newRoom=list.getOrNull(panel.deviceIndex)?.let{plan.room(it.zone).coerceAtLeast(0)}?:0
                 panel.adding=true
             }
@@ -75,7 +75,9 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
             icon("devices",Pt(CX,349.0),48.0,GREEN)
             text("На плане пока пусто",Pt(CX,406.0),21.0,INK,true,.5)
             button(Box(X,455.0,W,56.0),if(live)"Обновить список" else "Добавить устройство",if(live)"refresh" else "plus",GREEN,WHITE){
-                if(live)panel.cloud?.refresh(true)else{panel.select(Mode.DEVICES);panel.adding=true}
+                if(live)panel.cloud?.refresh(true)
+                else if(plan.rooms.isEmpty()){panel.select(Mode.PLAN);panel.select(Tool.ROOM);panel.addRoom()}
+                else{panel.select(Mode.DEVICES);panel.adding=true}
             }
             return
         }
@@ -188,6 +190,12 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
         button(Box(1173.0,y-25,55.0,50.0),symbol=more,bg=MINT,tint=GREEN){act(1)}
     }
     fun done()=button(Box(X,695.0,W,56.0),"Готово","check",GREEN,WHITE){panel.select(Mode.OVERVIEW)}
+    fun planFooter(){
+        button(Box(X,638.0,W,45.0),"Вернуть исходный план",bg=WHITE,tint=GRAY,size=16.0){panel.resetPlan()}
+        button(Box(X,695.0,126.0,56.0),"Сохранить",bg=MINT,tint=GREEN,size=16.0){panel.saveLayout()}
+        button(Box(978.0,695.0,116.0,56.0),"Открыть",bg=LIGHT,tint=GREEN,size=16.0){panel.restoreLayout()}
+        button(Box(1104.0,695.0,124.0,56.0),"Готово","check",GREEN,WHITE,16.0){panel.select(Mode.OVERVIEW)}
+    }
     fun floor(){
         text("Планировка",Pt(X,151.0),27.0,INK,true)
         val part=panel.tool==Tool.DIVIDER
@@ -197,63 +205,77 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
             val on=panel.tool.ordinal==i
             button(Box(X+i*131,196.0,124.0,50.0),title,bg=if(on)GREEN else LIGHT,tint=if(on)WHITE else GRAY,size=17.0){panel.select(Tool.values()[i])}
         }
-        val idx=panel.index;val wall=panel.tool==Tool.WALL
+        planFooter()
+        if(plan.rooms.isEmpty()){
+            icon("plan",Pt(CX,334.0),52.0,GREEN)
+            text("На плане пока нет комнат",Pt(CX,400.0),21.0,INK,true,.5)
+            button(Box(X,458.0,W,55.0),"Добавить комнату","plus",MINT,GREEN){
+                panel.select(Tool.ROOM);panel.addRoom()
+            }
+            return
+        }
+        val wall=panel.tool==Tool.WALL
+        val edges=plan.walls
+        val idx=if(wall)panel.index.coerceAtMost(edges.lastIndex) else panel.index
         if(part){
             text("Тяните за ручку на линии.",Pt(X,292.0),18.0,GRAY)
             val d=plan.dividers.getOrNull(idx)
             if(d!=null) {
                 chooser(353.0,(idx+1).toString()+" · "+plan.rooms[plan.room(d.zone)]){panel.choose((idx+it+panel.count)%panel.count)}
-                adjust(423.0,"Длина","minus","plus"){n->panel.changeDivider{it.copy(size=(it.size+.1*n).coerceIn(.2,1.0))}}
+                adjust(423.0,"Длина · "+plan.measure(d.segment(plan.zones[d.zone]).length),"minus","plus"){n->panel.changeDivider{it.copy(size=(it.size+.1*n).coerceIn(.2,1.0))}}
                 button(Box(X,473.0,179.0,52.0),"Повернуть",bg=LIGHT,tint=GREEN){panel.changeDivider{it.copy(vertical=!it.vertical)}}
                 button(Box(X+190,473.0,196.0,52.0),if(d.gap)"Убрать проём" else "С проёмом",bg=LIGHT,tint=GREEN){panel.changeDivider{it.copy(gap=!it.gap)}}
             }
             button(Box(X,557.0,304.0,54.0),"Добавить перегородку","plus",MINT,GREEN,17.0){panel.addDivider()}
             if(d!=null)button(Box(1159.0,557.0,69.0,54.0),symbol="trash",bg=0xFCEDE8,tint=RED){panel.removeDivider()}
-            done();return
+            return
         }
         val title=when(panel.tool){
-            Tool.WALL->wallNames[idx]
-            Tool.DOOR->if(idx==0) openingNames[0] else plan.rooms[if(idx<=2)idx-1 else idx]
+            Tool.WALL->{
+                val a=edges[idx].axis
+                if(a<12)wallNames[a] else plan.rooms[plan.room((a-12)/4)]+" · "+edgeNames[a%4]
+            }
+            Tool.DOOR->if(plan.entry(idx))"Вход" else plan.rooms[plan.doorRoom(idx)]
             Tool.ROOM->plan.rooms[idx]
             Tool.DIVIDER->return
         }
-        val guide=when(panel.tool) {
-            Tool.WALL -> listOf("Потяните за стену. Соседние","комнаты изменятся вместе с ней.")
-            Tool.DOOR -> listOf("Тяните ручку вдоль стены.","Ширину можно менять кнопками.")
-            Tool.ROOM -> if(idx>=5)listOf("Тяните комнату для перемещения,","нижний угол — для изменения размера.") else listOf("Выберите комнату на плане","или добавьте новую.")
-            Tool.DIVIDER->return
-        }
-        if(panel.tool==Tool.DOOR && idx>=5){
-            val d=plan.doors[idx]
-            val edge=listOf("сверху","справа","снизу","слева")[d.side]
-            button(Box(X,271.0,W,54.0),"Сменить стену · $edge","door",MINT,GREEN,17.0){
-                panel.change(plan.door(idx,d.copy(side=(d.side+1)%4)))
-            }
+        if(panel.tool==Tool.DOOR){
+            val side=edgeNames[plan.doorSide(idx)]
+            button(Box(X,262.0,W,50.0),"Сменить стену · $side","door",MINT,GREEN,17.0){panel.switchSide()}
         }else{
-            text(guide[0],Pt(X,290.0),18.0,GRAY)
-            text(guide[1],Pt(X,316.0),18.0,GRAY)
+            val guide=if(wall)"Тяните стену или задайте масштаб" else "Тяните комнату, за угол меняйте размер"
+            fitted(guide,Pt(X,285.0),W,17.0,GRAY)
         }
-        chooser(385.0,title){panel.choose((idx+it+panel.count)%panel.count)}
+        chooser(349.0,title){panel.choose((idx+it+panel.count)%panel.count)}
         if(panel.tool==Tool.ROOM){
-            button(Box(X,447.0,W,55.0),"Переименовать","edit",MINT,GREEN){panel.renameRoom()}
-            button(Box(X,522.0,if(idx<5)W else 310.0,55.0),"Добавить комнату","plus",LIGHT,GREEN){panel.addRoom()}
-            if(idx>=5)button(Box(1168.0,522.0,60.0,55.0),symbol="trash",bg=0xFCEDE8,tint=RED){panel.removeRoom()}
-        }
-        else {
-            val vertical=if(wall)idx>=6 else plan.gates[idx].vertical
-            if(wall || plan.doors[idx].visible)
-                adjust(468.0,if(wall)"Сдвинуть стену" else "Сдвинуть проём",if(vertical)"up" else "left",if(vertical)"down" else "right"){panel.nudge(it)}
-            if(!wall){
-                val visible=plan.doors[idx].visible
-                if(visible)adjust(533.0,"Ширина проёма","minus","plus"){panel.width(it)}
-                button(Box(X,if(visible) 580.0 else 448.0,W,47.0),if(visible)"Закрыть проём" else "Добавить проём","door",LIGHT,INK,17.0){panel.hideDoor()}
-            } else {
-                line(Pt(X,522.0),Pt(X+W,522.0),FAINT,1.0)
-                text("Размеры на схеме условные",Pt(X,557.0),17.0,GRAY)
+            val b=plan.roomBounds(idx)
+            button(Box(X,389.0,187.0,48.0),"Ширина · "+plan.measure(b.w),bg=LIGHT,tint=GREEN,size=15.0){panel.roomSize(true)}
+            button(Box(1040.0,389.0,188.0,48.0),"Глубина · "+plan.measure(b.h),bg=LIGHT,tint=GREEN,size=15.0){panel.roomSize(false)}
+            button(Box(X,448.0,W,53.0),"Переименовать","edit",MINT,GREEN){panel.renameRoom()}
+            button(Box(X,516.0,270.0,55.0),"Добавить комнату","plus",LIGHT,GREEN,17.0){panel.addRoom()}
+            button(Box(1122.0,516.0,106.0,55.0),"Удалить",bg=0xFCEDE8,tint=RED,size=16.0){panel.removeRoom()}
+            text("Кнопка «−» уменьшает весь план",Pt(X,606.0),16.0,GRAY)
+        }else if(wall){
+            val edge=edges[idx]
+            adjust(414.0,"Сдвинуть стену",if(edge.vertical)"left" else "up",if(edge.vertical)"right" else "down"){panel.nudge(it)}
+            button(Box(X,454.0,183.0,51.0),"Длина · "+plan.measure(edge.length),bg=MINT,tint=GREEN,size=16.0){panel.editWallLength()}
+            button(Box(1036.0,454.0,192.0,51.0),"Масштаб по стене",bg=MINT,tint=GREEN,size=16.0){panel.calibrateWall()}
+            button(Box(X,515.0,W,49.0),"100 ед. плана = "+plan.measure(100.0),bg=LIGHT,tint=GREEN,size=17.0){panel.setScale()}
+            button(Box(X,575.0,W,49.0),if(plan.dimensions)"Скрыть размеры" else "Показать размеры",
+                if(plan.dimensions)"eyeOff" else "eye",LIGHT,GREEN,17.0){panel.change(plan.copy(dimensions=!plan.dimensions))}
+        }else{
+            val d=plan.doors[idx]
+            if(d.visible){
+                val edge=plan.gates[idx]
+                val start=plan.entry(idx)!=d.flipHinge
+                val hinge=if(edge.vertical){if(start)"сверху" else "снизу"}else{if(start)"слева" else "справа"}
+                button(Box(X,386.0,189.0,48.0),"Петли · $hinge",bg=LIGHT,tint=GREEN,size=16.0){panel.flipDoor(true)}
+                button(Box(1042.0,386.0,186.0,48.0),if(d.outward)"Наружу" else "Внутрь",bg=LIGHT,tint=GREEN,size=16.0){panel.flipDoor(false)}
+                adjust(468.0,"Сдвинуть проём",if(edge.vertical)"up" else "left",if(edge.vertical)"down" else "right"){panel.nudge(it)}
+                adjust(533.0,"Ширина · "+plan.measure(edge.opening(d).length),"minus","plus"){panel.width(it)}
             }
+            button(Box(X,if(d.visible)580.0 else 448.0,W,47.0),if(d.visible)"Закрыть проём" else "Добавить проём","door",LIGHT,INK,17.0){panel.hideDoor()}
         }
-        button(Box(X,638.0,W,45.0),"Вернуть исходный план",bg=WHITE,tint=GRAY,size=16.0){panel.resetPlan()}
-        done()
     }
 }
 fun Panel.drawControls(g:Paintboard){

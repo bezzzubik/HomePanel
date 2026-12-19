@@ -94,6 +94,8 @@ fun groupTests(verify:(String,Boolean)->Unit) {
     val saved=preview.data.getValue(pot.id)
     preview.radialSend(mixed.ids,Target(on=true))
     preview.radialSend(mixed.ids,Target(heat=80.0))
+    preview.radialSend(mixed.ids,Target(keepWarm=true))
+    verify("group cannot start keep warm",preview.data.getValue(pot.id).keepWarm==saved.keepWarm)
     verify("radial never heats with group actions",preview.data.getValue(pot.id).let{it.power==saved.power && it.heat==saved.heat})
     val chandelier=demoPanel.plan.groups.first()
     val sentinel=listOf("no dialog")

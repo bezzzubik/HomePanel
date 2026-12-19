@@ -70,6 +70,9 @@ class TestPlatform:Platform {
     val queue=LinkedBlockingQueue<()->Unit>()
     var choices=mutableListOf<Int>()
     var plan:Plan?=null
+    val copies=mutableMapOf<String,ByteArray>()
+    override fun readSnapshot(key:String)=copies[key]
+    override fun writeSnapshot(key:String,bytes:ByteArray):Boolean {copies[key]=bytes;return true}
     var access:Session?=null
     var message=""
     var approve=true

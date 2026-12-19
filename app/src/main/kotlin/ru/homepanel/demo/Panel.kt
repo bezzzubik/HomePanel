@@ -3,6 +3,8 @@ package ru.homepanel.demo
 import kotlin.math.*
 
 interface Actions {
+    fun readSnapshot(key:String):ByteArray?=null
+    fun writeSnapshot(key:String,bytes:ByteArray):Boolean=false
     fun settings(){notice("Настройки панели доступны на Android")}
     fun input(title:String,current:String,done:(String)->Unit)
     fun confirm(message:String,ok:()->Unit)
@@ -49,9 +51,10 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
         clearSelection()
         cam.align(plan);cam.reset();select(Mode.OVERVIEW)
     }
-    private fun clearSelection(){room=0;divider=0;device=0;motion.reset();newRoom=0}
+    private fun clearSelection(){room=0;door=0;wallIndex=0;divider=0;device=0;motion.reset();newRoom=0}
     fun roomText(d:Device)=if(d.zone<0)"Не на плане" else plan.rooms[plan.room(d.zone)]
     fun placement(){
+        if(plan.rooms.isEmpty()){actions.notice("Добавьте комнату в планировке");return}
         val i=deviceIndex
         val d=plan.devices.getOrNull(i)?:return
         val items=plan.rooms+if(d.zone>=0)listOf("Снять с плана") else emptyList()
@@ -80,16 +83,18 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
     }
     fun removeRoom(){
         val i=room
-        if(i<5)return
+        val p=plan
+        if(i !in p.rooms.indices)return
         actions.confirm("Убрать комнату «"+plan.rooms[i]+"» и её перегородки? Приборы останутся в списке."){
-            change(plan.removeRoom(i));room=0
+            if(plan===p){change(p.removeRoom(i));room=0;cam.reset()}
         }
     }
     fun addDivider(){
+        if(plan.rooms.isEmpty()){actions.notice("Сначала добавьте комнату");return}
         if(plan.dividers.size>=64){actions.notice("На схеме уже 64 перегородки");return}
         val zones=plan.zones.indices.toList()
         actions.menu("Новая перегородка","Выберите комнату",zones.map{
-            plan.rooms[plan.room(it)]+when(it){2->" · верх";5->" · низ";else->""}
+            plan.rooms[plan.room(it)]+when(plan.origin(it)){2->" · верх";5->" · низ";else->""}
         }){z->
             val n=plan.dividers.count{it.zone==z}
             change(plan.copy(dividers=plan.dividers+Divider(z,v=.30+(n%4)*.14)))
@@ -108,7 +113,7 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
         private set
     var tool=Tool.WALL
         private set
-    var axis=7
+    var wallIndex=0
     var door=0
     var room=0
     var device=0
@@ -157,8 +162,8 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
     var newRoom=0
     val hits=mutableListOf<Hit>()
     val deviceIndex get()=device.coerceIn(0,plan.devices.lastIndex.coerceAtLeast(0))
-    val count get()=when(tool){Tool.WALL->12;Tool.DOOR->plan.doors.size;Tool.ROOM->plan.rooms.size;Tool.DIVIDER->plan.dividers.size.coerceAtLeast(1)}
-    val index get()=when(tool){Tool.WALL->axis;Tool.DOOR->door;Tool.ROOM->room;Tool.DIVIDER->divider}
+    val count get()=when(tool){Tool.WALL->plan.walls.size;Tool.DOOR->plan.doors.size;Tool.ROOM->plan.rooms.size;Tool.DIVIDER->plan.dividers.size.coerceAtLeast(1)}
+    val index get()=when(tool){Tool.WALL->wallIndex;Tool.DOOR->door;Tool.ROOM->room;Tool.DIVIDER->divider}
     private var drag:Drag?=null
     private var button:Hit?=null
     private var down=Pt(0.0,0.0)
@@ -167,6 +172,8 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
     private var tap:(()->Unit)?=null
     private var dropAllowed=true
     var ghost:Pt?=null
+        private set
+    var blockedRoom:Box?=null
         private set
 
     fun draw(g:Paintboard) {
@@ -180,10 +187,14 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
     }
     fun hit(b:Box,act:()->Unit){hits.add(Hit(b,act))}
     fun choose(i:Int){
-        when(tool){Tool.WALL->axis=i;Tool.DOOR->door=i;Tool.ROOM->room=i;Tool.DIVIDER->divider=i}
+        when(tool){Tool.WALL->wallIndex=i;Tool.DOOR->door=i;Tool.ROOM->room=i;Tool.DIVIDER->divider=i}
     }
-    fun select(m:Mode) {cancel();radial.close();motion.reset();mode=m;adding=false;showRow()}
-    fun select(t:Tool){cancel();tool=t}
+    private fun cameraMode(){
+        cam.editingRooms=mode==Mode.PLAN && tool==Tool.ROOM
+        if(!cam.editingRooms && cam.zoom<1.0)cam.reset()
+    }
+    fun select(m:Mode) {cancel();radial.close();motion.reset();mode=m;adding=false;cameraMode();showRow()}
+    fun select(t:Tool){cancel();tool=t;cameraMode();showRow()}
     fun back():Boolean {
         if(radial.open){radial.back();return true}
         if(adding){adding=false;return true}
@@ -192,16 +203,19 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
         return false
     }
     fun showRow(){
-        door=door.coerceIn(0,plan.doors.lastIndex)
-        room=room.coerceIn(0,plan.rooms.lastIndex)
+        wallIndex=wallIndex.coerceIn(0,plan.walls.lastIndex.coerceAtLeast(0))
+        door=door.coerceIn(0,plan.doors.lastIndex.coerceAtLeast(0))
+        room=room.coerceIn(0,plan.rooms.lastIndex.coerceAtLeast(0))
         divider=divider.coerceIn(0,plan.dividers.lastIndex.coerceAtLeast(0))
-        newRoom=newRoom.coerceIn(0,plan.rooms.lastIndex)
+        newRoom=newRoom.coerceIn(0,plan.rooms.lastIndex.coerceAtLeast(0))
         val rows=listRows
         device=if(deviceIndex in rows)deviceIndex else rows.firstOrNull()?:0
         val pos=rows.indexOf(device).coerceAtLeast(0)
         bounds();motion.reveal(pos*step,step)
     }
-    fun change(p:Plan) { history.commit(p); cam.align(p);showRow() }
+    fun change(p:Plan) {
+        history.commit(p);cam.align(p);showRow()
+    }
     fun undo(redo:Boolean=false) {
         cancel()
         if(redo) history.redo() else history.undo()
@@ -231,7 +245,9 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
     }
     fun resetPlan(){
         actions.confirm("Вернуть исходную схему? Дополнительные комнаты и перегородки исчезнут. Устройства из этих комнат останутся в списке."){
-            change(Plan(groups=plan.groups,devices=plan.devices.map{it.copy(zone=if(it.zone>=6)-1 else it.zone,lastZone=if(it.lastZone>=6)-1 else it.lastZone)}));cam.reset()
+            change(Plan(groups=plan.groups,devices=plan.devices.map{
+                it.copy(zone=plan.origin(it.zone),lastZone=plan.origin(it.lastZone))
+            }));cam.reset()
         }
     }
     fun addDevice() {
@@ -260,9 +276,14 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
         if(live)return
         change(plan.copy(devices=plan.devices.map { if(it.online && it.kind==Kind.LIGHT) it.copy(on=false) else it }))
     }
+    private fun changeWall(next:Plan){
+        val axis=history.plan.walls[wallIndex].axis
+        if(axis>=12)wallIndex=next.walls.indexOfFirst{it.axis==axis}.coerceAtLeast(0)
+        change(next)
+    }
     fun nudge(n:Int) {
-        if(tool==Tool.WALL) change(plan.wall(axis,plan.axes[axis]+n*5.0))
-        if(tool==Tool.DOOR) {val d=plan.doors[door];change(plan.door(door,d.copy(offset=d.offset+.05*n)))}
+        if(tool==Tool.WALL)plan.walls.getOrNull(wallIndex)?.let{changeWall(plan.wall(it.axis,it.position+n*5.0))}
+        if(tool==Tool.DOOR && plan.doors.isNotEmpty()) {val d=plan.doors[door];change(plan.door(door,d.copy(offset=d.offset+.05*n)))}
     }
     fun width(n:Int) {
         val d=plan.doors[door];change(plan.door(door,d.copy(width=d.width+5*n)))
@@ -271,7 +292,7 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
         val d=plan.doors[door];change(plan.door(door,d.copy(visible=!d.visible)))
     }
     fun zoom(p:Pt,factor:Double) {if(radial.open)return;cancel();if(cam.map.contains(p))cam.magnify(p,factor)}
-    fun cancel(){if(drag==Drag.ORBIT)radial.cancelGesture();if(drag==Drag.LIST)motion.stop();draft=null;button=null;drag=null;tap=null;ghost=null;dropAllowed=true;moved=false}
+    fun cancel(){if(drag==Drag.ORBIT)radial.cancelGesture();if(drag==Drag.LIST)motion.stop();draft=null;button=null;drag=null;tap=null;ghost=null;blockedRoom=null;dropAllowed=true;moved=false}
     fun press(p:Pt) {
         cancel();down=p;pan0=cam.pan
         val stop=cloud?.playing!=null && effectStopButton.contains(p)
@@ -305,11 +326,12 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
             }
             return
         }
+        if(model.rooms.isEmpty())return
         val walls=model.walls
         when(tool) {
             Tool.WALL -> {
-                val s=walls.minByOrNull{it.distance(q)}!!
-                if(s.distance(q)*cam.scale<23) {axis=s.axis;drag=Drag.WALL}
+                val i=walls.indices.minByOrNull{walls[it].distance(q)}?:return
+                if(walls[i].distance(q)*cam.scale<23) {wallIndex=i;drag=Drag.WALL}
             }
             Tool.DOOR -> {
                 val gates=model.gates
@@ -319,9 +341,9 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
                 }
             }
             Tool.ROOM -> {
-                val box=model.extra.getOrNull(room-5)
-                if(box!=null && cam.screen(box.at(1.0,1.0)).distance(p)<26.0)drag=Drag.RESIZE
-                else if(z>=0){room=model.room(z);drag=if(room>=5)Drag.ROOM else Drag.TAP}
+                val box=model.roomBounds(room)
+                if(cam.screen(box.at(1.0,1.0)).distance(p)<24.0)drag=Drag.RESIZE
+                else if(z>=0){room=model.room(z);drag=Drag.ROOM}
             }
             Tool.DIVIDER -> {
                 val i=model.dividers.indices.minByOrNull{j->val d=model.dividers[j];d.segment(model.zones[d.zone]).distance(q)}
@@ -352,13 +374,20 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
                 draft=if(dropAllowed)next else from
             }
             Drag.WALL -> {
-                val d=if(axis<6)delta.x else delta.y
-                draft=from.wall(axis,from.axes[axis]+d)
+                val edge=from.walls[wallIndex]
+                val d=if(edge.vertical)delta.x else delta.y
+                draft=from.wall(edge.axis,edge.position+d)
             }
             Drag.ROOM,Drag.RESIZE -> {
-                val b=from.extra[room-5]
-                val target=if(drag==Drag.RESIZE)b.copy(w=b.w+delta.x,h=b.h+delta.y) else b.copy(x=b.x+delta.x,y=b.y+delta.y)
-                draft=from.setBox(room-5,target)
+                val b=from.roomBounds(room)
+                val next=if(drag==Drag.RESIZE)from.resizeRoom(room,snap(b.w+delta.x),snap(b.h+delta.y))
+                    else from.moveRoom(room,delta)
+                dropAllowed=next!=null
+                ghost=if(dropAllowed)null else p
+                blockedRoom=if(dropAllowed)null else if(drag==Drag.RESIZE)
+                    b.copy(w=(b.w+delta.x).coerceAtLeast(1.0),h=(b.h+delta.y).coerceAtLeast(1.0))
+                else b.copy(x=b.x+delta.x,y=b.y+delta.y)
+                draft=next?:from
             }
             Drag.DIVIDER -> {
                 val d=from.dividers[divider];val b=from.zones[d.zone]
@@ -386,7 +415,9 @@ class Panel(initial:Plan, val actions:Actions, save:(Plan)->Unit) {
         val onClick=if(!moved || p.distance(down)<10) button?.takeIf{it.box.contains(p)}?.action?:tap else null
         cancel()
         when {
-            !valid -> actions.notice("Выберите свободное место внутри комнаты")
+            !valid -> actions.notice(if(kind==Drag.DEVICE)"Выберите свободное место внутри комнаты"
+                else "Комната выходит за границы или пересекает соседнюю")
+            next!=null && kind==Drag.WALL -> changeWall(next)
             next!=null -> change(next)
             else -> onClick?.invoke()
         }

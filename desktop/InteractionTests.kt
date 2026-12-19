@@ -72,6 +72,17 @@ fun interactionTests(folder:File,verify:(String,Boolean)->Unit){
         outside()
         pick("test-pot")
         verify("kettle actions",menu.ids.containsAll(listOf("heat","water","power")))
+        hub.detail("test-pot")
+        verify("hold offered once on a supported kettle card",host.options.count{it=="Включить удержание температуры"}==1)
+        press("warmOn")
+        verify("hold asks for confirmation","confirm" in menu.ids && hub.data["test-pot"]?.keepWarm==false)
+        press("cancel");verify("cancel does not start holding",hub.data["test-pot"]?.keepWarm==false)
+        press("warmOn");press("confirm")
+        verify("warm toggle works separately from power and temperature",hub.data.getValue("test-pot").let{
+            it.keepWarm==true && it.power==false && it.heat?.setting==80.0
+        } && "warmOff" in menu.ids && "warmOn" !in menu.ids)
+        press("warmOff");press("confirm")
+        verify("hold turns off independently",hub.data["test-pot"]?.keepWarm==false)
         press("water")
         verify("water details on plan","refresh" in menu.ids)
         press("back");press("heat");press("plus");snap("heat");press("apply")
