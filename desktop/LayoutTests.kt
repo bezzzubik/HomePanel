@@ -24,10 +24,15 @@ fun layoutTests(verify:(String,Boolean)->Unit){
     verify("new door flags persist",Storage.decode(Storage.encode(auto))==ui.plan)
     ui.select(Tool.WALL)
     host.inputValue="3,60"
-    tap(1002.0,481.0)
+    tap(1130.0,481.0)
     val scale=ui.plan
     verify("wall calibration preserves geometry",scale.dimensions && scale.metersPer100==1.5 &&
         scale.measure(scale.walls.first().length)=="3,6 м" && p.zones==scale.zones)
+    host.inputValue="3,72"
+    tap(930.0,481.0)
+    verify("length input changes the wall but keeps calibration",ui.plan.walls[ui.wallIndex].length==248.0 &&
+        ui.plan.metersPer100==1.5 && ui.plan.valid())
+    ui.undo()
     for(bad in listOf("0","NaN","-2","Infinity","99999999","абв")){
         host.inputValue=bad;ui.calibrateWall();ui.setScale()
         check(scale==ui.plan)
@@ -79,6 +84,11 @@ fun layoutTests(verify:(String,Boolean)->Unit){
     val adjusted=shifted.wall(seam.axis,seam.position+10)
     verify("shared edges still follow a wall after moving a room",adjusted.zones[1].x==610.0 &&
         adjusted.zones[5].r==610.0 && adjusted.zones[0]==shifted.zones[0] && adjusted.valid())
+    val tiny=p.resizeRoom(0,40.0,60.0)!!
+    verify("small rooms refuse oversized icons without crashing",tiny.valid() && tiny.add(Kind.LIGHT,0)==null)
+    val precise=shifted.setWallLength(shifted.walls.first(),5.19)!!
+    verify("free wall can be resized outside the drag grid",precise.first.walls[precise.second].length==346.0 &&
+        precise.first.metersPer100==1.5 && precise.first.valid())
     var free=from.addRoom("Кабинет")!!
     while(free.rooms.isNotEmpty()){
         free=free.removeRoom(0)
@@ -88,6 +98,28 @@ fun layoutTests(verify:(String,Boolean)->Unit){
     }
     verify("empty plan and new first room",free.zones.isEmpty() && free.devices.all{it.zone<0} &&
         free.addRoom("Новая")!!.let{it.valid() && it.rooms.size==1 && it.seat(0,0)!=null})
+    val random=kotlin.random.Random(1823)
+    var sample=from
+    repeat(750){step->
+        if(sample.rooms.isEmpty())sample=sample.addRoom("Холл")!!
+        val r=random.nextInt(sample.rooms.size)
+        val wall=sample.walls.random(random)
+        val door=sample.doors[r]
+        sample=when(random.nextInt(8)){
+            0->sample.removeRoom(r)
+            1->sample.addRoom("Новая")?:sample
+            2->sample.moveRoom(r,Pt(random.nextDouble(-250.0,250.0),random.nextDouble(-250.0,250.0)))?:sample
+            3->sample.resizeRoom(r,random.nextDouble(40.0,450.0),random.nextDouble(40.0,450.0))?:sample
+            4->sample.wall(wall.axis,wall.position+random.nextInt(-25,26))
+            5->sample.setWallLength(wall,random.nextDouble(.4,4.0))?.first?:sample
+            6->sample.door(r,door.copy(side=random.nextInt(4),moved=true,outward=!door.outward))
+            else->sample.copy(dimensions=true)
+        }
+        check(sample.valid() && Storage.decode(Storage.encode(sample))==sample)
+        check(sample.gates.all{it.length>18} && sample.walls.all{it.length>0})
+        if(step%50==0){ui.change(sample);ui.render()}
+    }
+    verify("750 mixed edits and save cycles",sample.valid())
     val practice=Panel(p,host){}
     val hub=Hub(practice,host)
     hub.openPractice()

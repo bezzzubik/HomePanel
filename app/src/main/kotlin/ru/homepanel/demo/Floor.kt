@@ -27,11 +27,12 @@ fun Panel.drawMap(g:Paintboard) = with(g) {
         val b=cam.screen(z)
         rect(Box(b.x-2,b.y+2,b.w+5,b.h+7),5.0,0xE7EBE5)
     }
+    fun style(room:Int)=when(val z=p.origin(p.zone(room))){-1->5;else->z}
     for((i,zone) in zones.withIndex()){
         val b=cam.screen(zone)
         val r=p.room(i)
         val highlight=editingRoom && room==r || adding && newRoom==r
-        val fill=if(highlight) 0xBAE6D2 else fills.getOrNull(r)?:0xE2EFE7
+        val fill=if(highlight) 0xBAE6D2 else fills.getOrNull(style(r))?:0xE2EFE7
         rect(b.pad(-.5),0.0,fill)
         if(mode==Mode.DEVICES && snapDevices){
             var x=kotlin.math.ceil(zone.x/20)*20
@@ -40,7 +41,7 @@ fun Panel.drawMap(g:Paintboard) = with(g) {
                 while(y<zone.b){circle(cam.screen(Pt(x,y)),1.0,0xABBAB5);y+=20}
                 x+=20
             }
-        }else if(r==3 || r==4){
+        }else if(style(r) in 3..4){
             val tile=30*k
             for(a in 1 until (b.w/tile).toInt()+1)
                 line(Pt(b.x+a*tile,b.y),Pt(b.x+a*tile,b.b),0xCFDFDB,1.0)
@@ -60,7 +61,7 @@ fun Panel.drawMap(g:Paintboard) = with(g) {
         val opening=gates[i].opening(d)
         val a=cam.screen(opening.a);val b=cam.screen(opening.b)
         val owner=p.doorRoom(i)
-        val fill=if(editingRoom && room==owner)0xBAE6D2 else fills.getOrNull(owner)?:0xE2EFE7
+        val fill=if(editingRoom && room==owner)0xBAE6D2 else fills.getOrNull(style(owner))?:0xE2EFE7
         line(a,b,fill,wallWidth+1.5)
         val swing=p.swing(i,opening)
         val hinge=cam.screen(swing.hinge)
@@ -74,7 +75,7 @@ fun Panel.drawMap(g:Paintboard) = with(g) {
         }
         line(hinge,last,0x79968F,2.4)
         if(editingDoors)line(a,b,if(door==i)GREEN else 0x76AB98,6.0)
-        if(p.entry(i) && p.doorSide(i)==0 && !editingWalls){
+        if(p.entry(i) && p.doorSide(i,opening)==0 && !editingWalls){
             val top=cam.screen(opening.along(.5))
             text("ВХОД",top-Pt(0.0,39.0),14.0,GREEN,true,.5)
             icon("down",top-Pt(0.0,20.0),22.0,GREEN,2.6)
@@ -115,7 +116,7 @@ fun Panel.drawMap(g:Paintboard) = with(g) {
     val occupied=mutableListOf<Box>()
     for(i in p.rooms.indices){
         val b=cam.screen(zones[p.labelZone(i)])
-        val font=(if(i>=3)16.0 else 20.0)*sqrt(k/.7).coerceIn(.84,1.25)
+        val font=(if(style(i)>=3)16.0 else 20.0)*sqrt(k/.7).coerceIn(.84,1.25)
         val label=p.rooms[i]
         val maxW=(b.w-19).coerceAtLeast(8.0)
         if(b.w<30 || b.h<font+12)continue
@@ -126,8 +127,8 @@ fun Panel.drawMap(g:Paintboard) = with(g) {
             p.dividers.none{d->val s=d.segment(zones[d.zone]);s.distance(cam.world(a))*k<(if(d.vertical)width/2+8 else font/2+10)} &&
                 badges.values.none{(r,_)->abs(a.y-r.cy)<(font+r.h)/2+4 && abs(a.x-r.cx)<(width+r.w)/2+3} &&
                 (geometry || visible.none{j->abs(points[j].y-a.y)<(font/2+26) && abs(points[j].x-a.x)<width/2+25})
-        } ?: if(i>=3 && !geometry) b.at(if(points.any{b.contains(it)&&it.x<b.cx}).73 else .29,.5) else continue
-        val available=if(i>=3 && !geometry && points.any{ b.contains(it) }) min(maxW,b.w*.50) else maxW
+        } ?: if(style(i)>=3 && !geometry) b.at(if(points.any{b.contains(it)&&it.x<b.cx}).73 else .29,.5) else continue
+        val available=if(style(i)>=3 && !geometry && points.any{ b.contains(it) }) min(maxW,b.w*.50) else maxW
         fitted(label,center,available,font,if(editingRoom && room==i)GREEN else 0x415853,true,.5)
         if(geometry)occupied+=Box(center.x-width/2,center.y-font/2,width,font)
     }
@@ -167,6 +168,14 @@ fun Panel.drawMap(g:Paintboard) = with(g) {
         val box=cam.screen(p.roomBounds(room))
         val c=box.at(1.0,1.0)
         circle(c,19.0,WHITE);circle(c,17.0,GREEN);icon("fit",c,19.0,WHITE)
+        blockedRoom?.let{
+            val target=cam.screen(it)
+            rect(target,3.0,0x24B43829)
+            for(side in listOf(.0,1.0)){
+                line(target.at(side,.0),target.at(side,1.0),RED,2.0)
+                line(target.at(.0,side),target.at(1.0,side),RED,2.0)
+            }
+        }
         ghost?.let{circle(it,21.0,RED);icon("close",it,24.0,WHITE)}
     }else if(editingWalls) {
         val handles=mutableListOf<Pt>()

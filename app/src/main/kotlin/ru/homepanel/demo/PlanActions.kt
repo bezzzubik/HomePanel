@@ -71,3 +71,10 @@ fun Panel.flipDoor(hinge:Boolean){
     val d=plan.doors[door]
     change(plan.door(door,if(hinge)d.copy(flipHinge=!d.flipHinge) else d.copy(outward=!d.outward)))
 }
+
+fun Panel.editWallLength(){
+    val edge=plan.walls.getOrNull(wallIndex)?:return
+    distanceInput("Длина стены, м · изменить чертёж",plan.meters(edge.length)){meters->
+        plan.setWallLength(edge,meters)?.let{(next,selected)->wallIndex=selected;next}
+    }
+}

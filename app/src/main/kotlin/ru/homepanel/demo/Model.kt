@@ -78,7 +78,7 @@ data class Plan(
     fun room(zone:Int) = tiles?.getOrNull(zone)?.room ?: when { zone==5->2;zone>=6->zone-1;else->zone }
     fun zone(i:Int) = tiles?.indexOfFirst{it.room==i} ?: if(i>=5)i+1 else i
     fun labelZone(i:Int)=tiles?.indexOfLast{it.room==i} ?: if(i==2)5 else zone(i)
-    fun label(i:Int) = zones[labelZone(i)].at(.5, when(i){0->.245;1->.23;else->.5})
+    fun label(i:Int) = zones[labelZone(i)].at(.5, when(origin(zone(i))){0->.245;1->.23;else->.5})
     fun where(d:Device) = if(d.zone<0) Pt(-10000.0,-10000.0) else zones[d.zone].at(d.u,d.v)
     fun zoneAt(p:Pt) = zones.indexOfFirst { it.contains(p) }
     fun position(i:Int,p:Pt):Plan {
@@ -101,6 +101,7 @@ data class Plan(
         val occupied=devices.filter{it.zone>=0 && it.key !in hidden}.map{areas[it.zone].at(it.u,it.v)}
         for(z in order) {
             val box=areas[z]
+            if(box.w<64 || box.h<64)continue
             val points = mutableListOf(box.at(.5,.65))
             for(y in 34..(box.h.toInt()-33) step 14) for(x in 34..(box.w.toInt()-33) step 14)
                 points.add(Pt(box.x+x,box.y+y))

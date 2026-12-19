@@ -258,7 +258,8 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
         }else if(wall){
             val edge=edges[idx]
             adjust(414.0,"Сдвинуть стену",if(edge.vertical)"left" else "up",if(edge.vertical)"right" else "down"){panel.nudge(it)}
-            button(Box(X,454.0,W,51.0),"Масштаб по стене · "+plan.measure(edge.length),"edit",MINT,GREEN,17.0){panel.calibrateWall()}
+            button(Box(X,454.0,183.0,51.0),"Длина · "+plan.measure(edge.length),bg=MINT,tint=GREEN,size=16.0){panel.editWallLength()}
+            button(Box(1036.0,454.0,192.0,51.0),"Масштаб по стене",bg=MINT,tint=GREEN,size=16.0){panel.calibrateWall()}
             button(Box(X,515.0,W,49.0),"100 ед. плана = "+plan.measure(100.0),bg=LIGHT,tint=GREEN,size=17.0){panel.setScale()}
             button(Box(X,575.0,W,49.0),if(plan.dimensions)"Скрыть размеры" else "Показать размеры",
                 if(plan.dimensions)"eyeOff" else "eye",LIGHT,GREEN,17.0){panel.change(plan.copy(dimensions=!plan.dimensions))}

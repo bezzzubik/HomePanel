@@ -37,7 +37,14 @@ fun Plan.roomBounds(i:Int):Box {
     return Box(x,y,boxes.maxOf{it.r}-x,boxes.maxOf{it.b}-y)
 }
 fun Plan.moveRoom(i:Int,delta:Pt):Plan? {
-    val dx=snap(delta.x);val dy=snap(delta.y)
+    val moving=roomBounds(i)
+    val others=zones.filterIndexed{z,_->room(z)!=i}
+    fun align(value:Double,targets:List<Double>):Double {
+        val closest=targets.minByOrNull{abs(it-value)}
+        return if(closest!=null && abs(closest-value)<=2.5)closest else snap(value)
+    }
+    val dx=align(delta.x,others.flatMap{listOf(it.r-moving.x,it.x-moving.r)})
+    val dy=align(delta.y,others.flatMap{listOf(it.b-moving.y,it.y-moving.b)})
     if(dx==.0 && dy==.0)return this
     fun shift(b:Box)=b.copy(x=b.x+dx,y=b.y+dy)
     if(tiles==null && i>=5)return copy(extra=extra.with(i-5,shift(extra[i-5]))).takeIf{it.fits()}
@@ -71,10 +78,10 @@ private fun Box.edge(side:Int,z:Int):Segment {
         else->Segment(Pt(x,y),Pt(x,b),axis)
     }
 }
-fun Plan.doorSide(i:Int):Int {
+fun Plan.doorSide(i:Int,opening:Segment?=null):Int {
     if(tiles!=null || i>=5 || doors[i].moved)return doors[i].side
     val z=zone(doorRoom(i))
-    val edge=LayoutSpec.geometry.walls(this)[i]
+    val edge=opening?:LayoutSpec.geometry.walls(this)[i]
     val b=zones[z]
     return (if(edge.vertical)listOf(1,3) else listOf(0,2)).minByOrNull{b.edge(it,z).distance(edge.along(.5))}!!
 }
@@ -96,7 +103,7 @@ fun Plan.swing(i:Int,s:Segment):Swing {
     val start=entry(i)!=d.flipHinge
     val hinge=if(start)s.a else s.b
     val opposite=if(start)s.b else s.a
-    val inward=when(doorSide(i)){
+    val inward=when(doorSide(i,s)){
         0->Pt(.0,1.0);1->Pt(-1.0,.0);2->Pt(.0,-1.0);else->Pt(1.0,.0)
     }
     return Swing(hinge,opposite,hinge+inward*(if(d.outward)-s.length else s.length))
@@ -133,13 +140,13 @@ fun Plan.layoutWalls():List<Segment> {
 
 // Moving a shared wall changes all touching rectangles on the same line.
 // Rooms merely aligned elsewhere on the plan are independent.
-fun Plan.moveFace(axis:Int,value:Double):Plan {
+fun Plan.moveFace(axis:Int,value:Double,exact:Boolean=false):Plan {
     val p=freeLayout()
     val boxes=p.zones
     val z=(axis-12)/4
     if(z !in boxes.indices)return this
     val edge=boxes[z].edge(axis%4,z)
-    val delta=snap(value-edge.position)
+    val delta=if(exact)value-edge.position else snap(value-edge.position)
     if(delta==.0)return this
     val sides=boxes.flatMapIndexed{j,b->(0..3).map{b.edge(it,j)}}.filter{
         it.vertical==edge.vertical && it.position==edge.position
@@ -168,4 +175,36 @@ fun Plan.calibrate(length:Double,meters:Double):Plan? {
     if(length<=0 || !meters.isFinite())return null
     val scale=meters*100/length
     return if(scale in .01..100.0)copy(metersPer100=scale,dimensions=true) else null
+}
+
+// Resize the selected run in world coordinates, without recalibrating the
+// other measurements. Prefer its far end. If blocked, try the near end.
+// Accept the edit only if the resulting visible segment has both desired ends.
+fun Plan.setWallLength(edge:Segment,meters:Double):Pair<Plan,Int>? {
+    val units=round(meters*100/metersPer100)
+    if(units !in 1.0..4100.0)return null
+    for(far in listOf(true,false)){
+        val start=if(far)edge.low else edge.high-units
+        val end=start+units
+        val old=if(far)edge.high else edge.low
+        val value=if(far)end else start
+        fun result(p:Plan):Pair<Plan,Int>? {
+            val j=p.walls.indexOfFirst{it.axis==edge.axis && it.a==edge.atDistance(start) && it.b==edge.atDistance(end)}
+            return if(j<0)null else p.copy(dimensions=true) to j
+        }
+        if(edge.axis<12){
+            val candidates=if(edge.vertical)6..11 else 0..5
+            for(a in candidates){
+                if(axes[a].toDouble()!=old || value.toInt() !in range(a))continue
+                val next=copy(axes=axes.with(a,value.toInt()))
+                if(next.valid())result(next)?.let{return it}
+            }
+        }else{
+            val z=(edge.axis-12)/4
+            val side=if(edge.vertical){if(far)2 else 0}else{if(far)1 else 3}
+            val moving=zones[z].edge(side,z)
+            if(moving.position==old)result(moveFace(moving.axis,value,exact=true))?.let{return it}
+        }
+    }
+    return null
 }
