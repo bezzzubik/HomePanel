@@ -609,16 +609,18 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 }
             }
         }
-        val effect=LightEffect.SLOW_FIRE
         val available=effectLamps(ids,false).map{it.id}
-        if(effectOn(ids)){
-            option("Остановить · "+effect.title){if(effectOn(ids))stopEffect()}
-        }else if(enabled && available.isNotEmpty()){
-            option(effect.title+" · "+lampCount(available.size)){
-                host.confirm("Запустить эффект «"+effect.title+"» для «"+name+"»?\n"+
-                    "Участвуют включённые цветные лампы · "+available.size+". Эффект работает, пока панель открыта."){
-                    if(!valid() || !startEffect(ids,false,available,effect))
-                        host.notice(if(playing!=null)"Сначала остановите текущий эффект" else "Обновите данные и выберите лампы заново")
+        val running=playback
+        if(running!=null && effectOn(ids)){
+            option("Остановить · "+running.effect.title){if(playback===running)stopEffect()}
+        }else if(running==null && enabled && available.isNotEmpty()){
+            for(effect in LightEffect.entries){
+                option(effect.title+" · "+lampCount(available.size)){
+                    host.confirm("Запустить эффект «"+effect.title+"» для «"+name+"»?\n"+
+                        "Участвуют включённые цветные лампы · "+available.size+". Эффект работает, пока панель открыта."){
+                        if(!valid() || !startEffect(ids,false,available,effect))
+                            host.notice(if(playing!=null)"Сначала остановите текущий эффект" else "Обновите данные и выберите лампы заново")
+                    }
                 }
             }
         }
@@ -737,7 +739,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         val tick=panel.clock()
         run.seconds+=run.effect.advanceSeconds(tick-run.lastTick)
         run.lastTick=tick
-        val frames=run.initial.mapIndexed{i,start->run.effect.frame(run.seconds,i,start)}
+        val frames=run.initial.mapIndexed{i,start->run.effect.frame(run.seconds,i,start,run.keys.size)}
         if(simulation){
             lamps.forEachIndexed{i,d->data[d.id]=frames[i].simulateOn(d,now())}
             run.frames=frames

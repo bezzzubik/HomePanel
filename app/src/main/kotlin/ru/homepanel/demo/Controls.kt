@@ -46,6 +46,7 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
         val lit=list.count{it.kind==Kind.LIGHT && it.online && it.on && it.zone>=0}
         text(if(edit)"Расстановка" else "Устройства",Pt(X,150.0),28.0,INK,true)
         val live=panel.live
+        val playing=panel.cloud?.playing
         val summary=when{
             edit && panel.free>0->"Не на плане · "+panel.free+"   ›"
             edit->"Глаз скрывает значок с плана"
@@ -61,8 +62,8 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
                 panel.adding=true
             }
         }
-        else if(panel.cloud?.playing!=null){
-            button(effectStopButton,"Стоп","fire",0xFFE6C9,0x923819,16.0){panel.cloud?.stopEffect()}
+        else if(playing!=null){
+            button(effectStopButton,"Стоп",playing.icon,0xFFE6C9,0x923819,16.0){panel.cloud?.stopEffect()}
         }else {circle(Pt(1204.0,150.0),22.0,MINT);text(rows.size.toString(),Pt(1204.0,150.0),20.0,GREEN,true,.5)}
         if(rows.isEmpty() && !edit && list.isNotEmpty()) {
             icon("eyeOff",Pt(CX,339.0),52.0,GRAY)
@@ -107,7 +108,7 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
                 val value=when{
                     state==ChangeState.WAITING->group?.let{panel.cloud?.updates?.progress(it.ids,true)}?:"Ждём…"
                     state==ChangeState.LATE->"Проверить"
-                    panel.cloud?.effectOn(group?.ids?:listOf(d.key))==true->"Огонь"
+                    playing!=null && panel.cloud?.effectOn(group?.ids?:listOf(d.key))==true->playing.shortTitle
                     group!=null->panel.cloud?.groupSummary(group)?:"—"
                     t==null || t.error.isNotBlank()->"Нет данных"
                     t.readAt==0L->"Запрос…"

@@ -48,6 +48,8 @@ class Radial(private val panel:Panel) {
     private var dragging=false
     private var first=Pt(.0,.0)
     private var mode=Page.ACTIONS
+    private var effectChoice=LightEffect.SLOW_FIRE
+    private var previewStart=0L
     private val playingHere get()=panel.live && hub?.effectOn(activeIds)==true
     val previewing get()=open && mode==Page.EFFECTS && !playingHere
     private var member:String?=null
@@ -147,6 +149,10 @@ class Radial(private val panel:Panel) {
         if(next==Page.MEMBERS)lightsOnly=false
         mode=next;page=0;controls.clear();pressed=null;dragging=false
         created=panel.clock();animating=true;feedback="";feedbackEnd=0
+        if(next==Page.EFFECTS){
+            previewStart=created
+            if(playingHere)hub?.playing?.let{effectChoice=it}
+        }
         if(!sync())close()
     }
     fun back(){
@@ -300,8 +306,9 @@ class Radial(private val panel:Panel) {
             if(lightPresets(lamps).isNotEmpty())petals+=Petal("presets","Пресеты","preset",0xEBE6FC,0x664A9D){switch(Page.PRESETS)}
         }
         if(panel.live && lamps.all{it.kind==Kind.LIGHT} && (playingHere || enabled && lamps.any{it.supportsEffect})){
-            petals+=Petal("effects",if(playingHere)"Огонь" else "Эффекты","fire",
-                if(playingHere)0xAF421C else PEACH,if(playingHere)WHITE else COPPER){switch(Page.EFFECTS)}
+            val active=hub?.playing?.takeIf{playingHere}
+            petals+=Petal("effects",active?.shortTitle?:"Эффекты",active?.icon?:"effects",
+                if(active!=null)TEAL else PEACH,if(active!=null)WHITE else COPPER){switch(Page.EFFECTS)}
         }
         if(d.kind==Kind.KETTLE && !forGroup){
             if(enabled && d.canPower && d.power!=null && !d.heatBlocked)d.heat?.let{heat->
@@ -329,12 +336,12 @@ class Radial(private val panel:Panel) {
     private fun hit(id:String,pos:Pt,radius:Double,act:()->Unit){
         controls+=Touch(id,pos,radius,null,act)
     }
-    private fun Paintboard.pill(id:String,text:String,x:Double,y:Double,w:Double,solid:Boolean=true,act:()->Unit){
+    private fun Paintboard.pill(id:String,text:String,x:Double,y:Double,w:Double,solid:Boolean=true,size:Double=16.0,act:()->Unit){
         val pos=center+Pt(x,y)
         val box=Box(pos.x-w/2,pos.y-22,w,44.0)
         val fill=if(solid)TEAL else 0xE6EEE9
         rect(box,22.0,if(pressed?.id==id)interpolate(fill,INK,.12) else fill)
-        fitted(text,pos,w-18,16.0,if(solid)WHITE else INK,true,.5)
+        fitted(text,pos,w-18,size,if(solid)WHITE else INK,true,.5)
         controls+=Touch(id,pos,.0,box,act)
     }
     private fun Paintboard.navigation(){
@@ -515,29 +522,60 @@ class Radial(private val panel:Panel) {
         text(if(count>1)"Страница "+(page+1)+" из "+count else "Выберите свет",center+Pt(.0,142.0),15.0,GRAY,false,.5)
         pager(presets.size,chunk,page){page=it}
     }
+    private fun Paintboard.effectLights(effect:LightEffect,samples:List<LightFrame>,running:Boolean){
+        val single=samples.size==1
+        val gap=if(running)62.0 else 52.0
+        val base=if(single){if(running)37.0 else 22.0}else if(running)20.0 else 15.0
+        val origin=center-Pt(.0,if(running)42.0 else 81.0)
+        val garland=!single && effect==LightEffect.NEW_YEAR
+        fun wire(x:Double)=origin+Pt(x,-base*1.35-x*x*.0007)
+        if(garland){
+            val half=gap*samples.size/2
+            for(i in 0 until 16)line(wire(half*(i/8.0-1)),wire(half*((i+1)/8.0-1)),TEAL,2.0)
+        }
+        for((i,sample) in samples.withIndex()){
+            val glow=sample.brightness/100.0
+            val radius=base*(1+.32*glow)
+            val x=(i-(samples.size-1)*.5)*gap
+            val pos=if(garland)wire(x)+Pt(.0,base*1.65) else origin+Pt(x,.0)
+            for(j in 4 downTo 1){
+                circle(pos,radius+j*base*.11,interpolate(0xFCFCF9,sample.rgb,(5-j)*.065))
+            }
+            if(garland)rect(Box(pos.x-5,wire(x).y,10.0,base*.7),2.5,TEAL)
+            circle(pos,radius,interpolate(0x152B35,sample.rgb,.4+glow*.6))
+            if(single)icon(effect.icon,pos,base*1.35,WHITE,1.55)
+            else circle(pos-Pt(radius*.33,radius*.38),radius*.16,0xCCFFFFFF.toInt())
+        }
+    }
     private fun Paintboard.effects(){
         val live=hub?:return
-        val effect=LightEffect.SLOW_FIRE
         val running=playingHere
+        val effect=if(running)live.playing?:return else effectChoice
         val lampsOn=live.effectLamps(activeIds,lightsOnly).map{it.id}
-        val targets=activeIds.mapNotNull{live.effectPreview(it)}
-        val sample=targets.firstOrNull()?:effect.frame((panel.clock()-created)/1e9)
-        val glow=sample.brightness/100.0
-        fitted(effect.title,center-Pt(.0,149.0),260.0,23.0,INK,true,.5)
-        fitted(label,center-Pt(.0,121.0),252.0,16.0,CAPTION,false,.5)
-        val pos=center-Pt(.0,41.0)
-        val radius=37+glow*13
-        for(i in 5 downTo 1){
-            circle(pos,radius+i*4,interpolate(0xFCFCF9,sample.rgb,(6-i)*.065))
+        val targets=if(running)activeIds.mapNotNull{live.effectPreview(it)} else emptyList()
+        val count=if(targets.isEmpty())max(1,lampsOn.size) else targets.size
+        val shown=min(5,count)
+        val seconds=(panel.clock()-previewStart)/1e9
+        val samples=List(shown){i->
+            val bulb=i*count/shown
+            targets.getOrNull(bulb)?:effect.frame(seconds,bulb,lampCount=count)
         }
-        circle(pos,radius,interpolate(0x82240D,sample.rgb,.35+glow*.65))
-        icon("fire",pos,50.0,WHITE,1.45)
+        fitted(effect.title,center-Pt(.0,159.0),212.0,19.5,INK,true,.5)
+        fitted(label,center-Pt(.0,133.0),248.0,15.5,CAPTION,false,.5)
+        effectLights(effect,samples,running)
+        val level=samples.first().brightness
         val stateText=when{
-            !running->"Пример · "+sample.brightness+" %"
+            !running->"Пример · $level %"
             targets.isEmpty()->"Запуск…"
-            else->"Идёт эффект · "+sample.brightness+" %"
+            else->"Идёт эффект · $level %"
         }
-        fitted(stateText,center+Pt(.0,40.0),290.0,19.0,COPPER,true,.5)
+        fitted(stateText,center+Pt(.0,if(running)38.0 else -33.0),290.0,17.0,TEAL,true,.5)
+        if(!running)for((i,choice) in LightEffect.entries.withIndex()){
+            pill("effect:"+choice.name,choice.title,if(i%2==0)-89.0 else 89.0,4.0+52*(i/2),170.0,choice==effect,14.2){
+                effectChoice=choice
+                previewStart=panel.clock()
+            }
+        }
         val hint=when{
             running->"При остановке свет сохранится"
             live.playing!=null->"Уже запущен на другом светильнике"
@@ -545,16 +583,17 @@ class Radial(private val panel:Panel) {
             lampsOn.isEmpty()->"Включите цветные лампы"
             else->"Выбрано · "+lampCount(lampsOn.size)
         }
-        fitted(hint,center+Pt(.0,69.0),300.0,15.5,CAPTION,false,.5)
+        fitted(hint,center+Pt(.0,if(running)69.0 else 97.0),316.0,15.5,CAPTION,false,.5)
+        val y=if(running)113.0 else 135.0
         when{
-            running->pill("stopEffect","Остановить",.0,113.0,197.0){if(playingHere)live.stopEffect()}
-            live.playing!=null->pill("stopOther","Остановить там",.0,113.0,206.0,false){live.stopEffect()}
-            lampsOn.isEmpty() || waiting || !controllable->pill("backEffect","Назад",.0,113.0,158.0,false){back()}
-            else->pill("startEffect","Запустить",.0,113.0,197.0){
-                if(!live.startEffect(activeIds,lightsOnly,lampsOn,effect))info("Проверьте доступность ламп")
+            running->pill("stopEffect","Остановить",.0,y,197.0){if(playingHere)live.stopEffect()}
+            live.playing!=null->pill("stopOther","Остановить там",.0,y,206.0,false){live.stopEffect()}
+            lampsOn.isEmpty() || waiting || !controllable->pill("backEffect","Назад",.0,y,158.0,false){back()}
+            else->pill("startEffect","Запустить",.0,y,197.0){
+                if(!live.startEffect(activeIds,lightsOnly,lampsOn,effectChoice))info("Проверьте доступность ламп")
             }
         }
-        fitted("Пока панель открыта",center+Pt(.0,157.0),202.0,14.0,GRAY,false,.5)
+        fitted("Пока панель открыта",center+Pt(.0,if(running)157.0 else 172.0),181.0,14.0,GRAY,false,.5)
     }
     private fun Paintboard.details(){
         val d=selected

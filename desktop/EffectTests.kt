@@ -61,8 +61,103 @@ fun effectTests(folder:File,verify:(String,Boolean)->Unit){
     verify("frame rejects off, white and non-light devices",
         listOf(d.copy(power=false),d.copy(tone=LightTone(whites=2700..6500)),d.copy(type="devices.types.socket"))
             .all{runCatching{sample.targets(it)}.isFailure})
+    val holidays=mapOf(LightEffect.NEW_YEAR to 96.0,LightEffect.AURORA to 120.0,LightEffect.GOLDEN_SPARKS to 30.0)
+    for((effect,period) in holidays){
+        val ticks=(period/step).toInt()
+        val single=(0..ticks).map{effect.frame(it*step)}
+        verify("$effect single bulb completes a full colour and brightness cycle",
+            single.first()==single.last() && single.map{it.rgb}.distinct().size>12 &&
+            single.maxOf{it.brightness}-single.minOf{it.brightness}>=20)
+        verify("$effect has no blackout or abrupt step across the loop",listOf(1,2,3,5).all{count->
+            (0 until count).all{i->
+                val frames=(0..2*ticks).map{effect.frame(it*step,i,lampCount=count)}
+                frames.all{it.brightness in 40..80 && wireColor(it).v==it.brightness} &&
+                    frames.zipWithNext().all{(a,b)->abs(a.brightness-b.brightness)<=4 && channelStep(a,b)<=22}
+            }
+        })
+        verify("$effect fades from each lamp's own state into the preview",listOf(
+            LightFrame(0xFFFFFF,1),LightFrame(0x0000FF,100),LightFrame(0xFFAA22,53)
+        ).withIndex().all{(i,start)->
+            val fade=(0..24).map{effect.frame(it*step,i,start,3)}
+            fade.first()==start && fade.last()==effect.frame(.0,i,lampCount=3) &&
+                fade.zipWithNext().all{(a,b)->abs(a.brightness-b.brightness)<=5 && channelStep(a,b)<=16}
+        })
+        verify("$effect shifts the pattern by one position on a five-lamp fixture",(0..4).all{i->
+            effect.frame(period/5,i,lampCount=5)==effect.frame(.0,(i+1)%5,lampCount=5)
+        })
+    }
+    val colours=(0..2).map{wireColor(LightEffect.NEW_YEAR.frame(.0,it,lampCount=3)).h}
+    verify("three-bulb New Year opens in red, green and gold",
+        colours[0] in 0..10 && colours[1] in 100..150 && colours[2] in 30..45)
+    holidayControls(folder,verify)
     practiceEffect(folder,verify)
     networkEffect(verify)
+}
+
+private fun holidayControls(folder:File,verify:(String,Boolean)->Unit){
+    val host=TestPlatform()
+    val panel=Panel(Plan(),host){}
+    val hub=Hub(panel,host,Yandex(Wire{_,_,_->error("Practice must stay local")}))
+    val menu=panel.radial
+    var time=1_000_000_000L
+    panel.clock={time}
+    fun draw(){time+=300_000_000L;panel.render()}
+    fun touch(id:String){
+        val p=checkNotNull(menu.spot(id)){"Missing $id in "+menu.ids}
+        panel.press(p);panel.release(p)
+    }
+    fun press(id:String){touch(id);draw()}
+    fun open(id:String){
+        panel.pickOnMap(panel.plan.devices.indexOfFirst{it.key==id});draw()
+        if(panel.plan.group(id)!=null)press("center")
+        press("effects")
+    }
+    try{
+        hub.start();hub.openPractice();draw()
+        val group=panel.plan.groups.single()
+        val before=hub.data.toMap()
+        open(group.anchor)
+        for(effect in LightEffect.entries)press("effect:"+effect.name)
+        press("effect:NEW_YEAR")
+        verify("all effect previews are local and keep the lights unchanged",
+            menu.previewing && hub.playing==null && hub.data==before)
+        check(ImageIO.write(panel.render(),"png",File(folder,"radial_new_year.png")))
+        press("startEffect")
+        verify("only stop is available during New Year playback",hub.playing==LightEffect.NEW_YEAR &&
+            "stopEffect" in menu.ids && menu.ids.none{it.startsWith("effect:")})
+        repeat(24){
+            time+=750_000_000L
+            checkNotNull(host.queue.poll(4,TimeUnit.SECONDS)).invoke()
+        }
+        verify("chandelier reaches the intended five distinct shades after the fade",
+            group.ids.map{hub.effectPreview(it)}.distinct().size==5 &&
+            group.ids.withIndex().all{(i,id)->hub.effectPreview(id)==LightEffect.NEW_YEAR.frame(.0,i,lampCount=5)} &&
+            hub.data.filterKeys{it !in group.ids}==before.filterKeys{it !in group.ids})
+        menu.close();open(group.anchor)
+        verify("reopening the group controls keeps the stop button","stopEffect" in menu.ids)
+        hub.groupCard(group)
+        verify("card names the active effect","Остановить · Новый год" in host.options)
+        press("stopEffect")
+        val single="test-light-0"
+        val start=hub.data.toMap()
+        open(single)
+        touch("effect:AURORA");press("startEffect")
+        host.waitFor{hub.effectPreview(single)!=null}
+        verify("rapid selection and start affect just the chosen light",hub.playing==LightEffect.AURORA &&
+            hub.data.getValue(single).tone.rgb!=start.getValue(single).tone.rgb &&
+            group.ids.all{hub.data[it]==start[it]})
+        press("stopEffect")
+        hub.detail(single)
+        verify("single light card offers every effect",LightEffect.entries.all{effect->
+            host.options.count{it.startsWith(effect.title)}==1
+        })
+        host.choices.add(host.options.indexOfFirst{it.startsWith("Золотые искры")})
+        hub.detail(single)
+        verify("card confirms and starts golden sparks",hub.playing==LightEffect.GOLDEN_SPARKS &&
+            "Золотые искры" in host.confirmation && hub.effectOn(listOf(single)) && !hub.effectOn(group.ids))
+        hub.visible(false)
+        verify("leaving the panel stops holiday playback",hub.playing==null)
+    }finally{hub.close()}
 }
 
 private fun practiceEffect(folder:File,verify:(String,Boolean)->Unit){
@@ -181,6 +276,20 @@ private fun networkEffect(verify:(String,Boolean)->Unit){
         host.waitFor{hub.data.size==2 && !hub.syncing}
         panel.change(panel.plan.grouped(null,"Свет",ids)!!)
         val lamps=ids.map{hub.data.getValue(it)}
+        val holidayWire=FireWire()
+        val frames=lamps.indices.map{LightEffect.NEW_YEAR.frame(.0,it,lampCount=lamps.size)}
+        val accepted=Yandex(holidayWire).effect(access,lamps,frames)
+        val batch=holidayWire.posts.single()
+        fun states(index:Int)=batch[index].asJsonObject.getAsJsonArray("actions").map{
+            it.asJsonObject.getAsJsonObject("state")
+        }
+        verify("New Year sends distinct RGB and HSV in one batch without power commands",
+            accepted==ids.toSet() && batch.size()==2 &&
+            states(0).map{it["instance"].asString}==listOf("rgb","brightness") &&
+            states(0)[0]["value"].asInt==frames[0].rgb && states(0)[1]["value"].asInt==frames[0].brightness &&
+            states(1).single()["instance"].asString=="hsv" &&
+            states(1).single()["value"].asJsonObject["h"].asInt in 120..140 &&
+            states(1).single()["value"].asJsonObject["v"].asInt==frames[1].brightness)
         val sample=listOf(fire.frame(9.0),fire.frame(9.0,1))
         verify("effect respects write access and freshness",runCatching{
             api.effect(Session("test-local",false,0L),lamps,sample)
