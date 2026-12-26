@@ -26,7 +26,8 @@ data class Box(val x: Double, val y: Double, val w: Double, val h: Double) {
 enum class Kind(val title: String, val icon: String) {
     LIGHT("Светильник","bulb"), KETTLE("Чайник","kettle"),
     MOTION("Датчик движения","motion"), SOCKET("Розетка","plug"),
-    SENSOR("Датчик","sensor"), OTHER("Устройство","devices")
+    SENSOR("Датчик","sensor"), OTHER("Устройство","devices"),
+    REMOTE("Пульт","remote"), STATION("Станция","speaker")
 }
 
 // A device belongs to a rectangular part of a room. Two adjacent zones share the hall label.

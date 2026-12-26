@@ -75,6 +75,13 @@ fun Paintboard.icon(id:String,c:Pt,size:Double,col:Int=INK,weight:Double=1.9) {
             path(12,19,12,22)
         }
         "aurora" -> for(y in listOf(7,12,17))path(2,y+2,6,y-2,9,y-2,15,y+2,18,y+2,22,y-2)
+        "snow" -> for(i in 0..5){
+            val angle=i*PI/3
+            val u=Pt(cos(angle),sin(angle))*k
+            val v=Pt(-u.y,u.x)
+            line(c,c+u*10.0,col,weight*k)
+            for(side in listOf(-1.0,1.0))line(c+u*5.0,c+u*8.0+v*(side*3),col,weight*k)
+        }
         "effects" -> {
             path(2,5,7,8,12,9,17,8,22,5)
             for(x in listOf(4,12,20)){
@@ -86,6 +93,15 @@ fun Paintboard.icon(id:String,c:Pt,size:Double,col:Int=INK,weight:Double=1.9) {
         "home" -> path(2,10,12,2,22,10,22,21,15,21,15,15,14,13,12,12,10,13,9,15,9,21,2,21,2,10)
         "bulb" -> {arc(12,9,7,140,400);path(7,14,9,17,15,17,17,14);path(10,21,14,21)}
         "plug" -> {arc(12,12,9);path(9,11,9,13);path(15,11,15,13)}
+        "remote" -> {
+            path(8,2,16,2,18,4,18,20,16,22,8,22,6,20,6,4,8,2)
+            arc(12,9,3)
+            for(x in listOf(10,14))for(y in listOf(15,18))circle(p(x,y),k,col)
+        }
+        "speaker" -> {
+            path(5,5,7,3,17,3,19,5,19,19,17,21,7,21,5,19,5,5)
+            path(6,7,18,7);arc(12,14,4);circle(p(12,14),k,col)
+        }
         "kettle" -> {path(7,6,16,6,18,18,17,20,5,20,4,18,6,12,2,8,7,9,7,6)
             path(16,7,20,7,22,10,21,15,18,16);path(9,3,14,3);path(12,11,12,15)}
         "motion" -> {circle(p(12,12),2.3*k,col);for(r in listOf(6,10)){arc(12,12,r,-53,53);arc(12,12,r,127,233)}}

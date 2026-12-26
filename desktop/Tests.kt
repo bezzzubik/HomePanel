@@ -179,6 +179,7 @@ fun main(args:Array<String>){
     presetTests(::verify)
     interactionTests(folder,::verify)
     effectTests(folder,::verify)
+    remoteTests(folder,::verify)
     timingTests(::verify)
     trafficTests(::verify)
     parallelTests(::verify)

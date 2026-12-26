@@ -77,6 +77,8 @@ class TestPlatform:Platform {
     var message=""
     var approve=true
     var confirmation=""
+    var draft:String?=null
+    override fun openStationDraft(text:String):Boolean{draft=text;return true}
     var options=emptyList<String>()
     var inputValue="Кабинет"
     override fun ui(task:()->Unit){queue.add(task)}
@@ -306,11 +308,11 @@ fun integrationTests(folder:File,verify:(String,Boolean)->Unit){
     practice.inputValue="80";practice.choices.add(2);offline.detail("test-pot")
     verify("kettle card heating",offline.data["test-pot"]?.power==true && practice.message.contains("41,2 °C") && practice.message.contains("80 °C"))
     practice.inputValue="Тройная";practice.chosenLamps=group.ids.take(3);offline.editGroup(group)
-    verify("edit five to three",demoPanel.plan.groups.single().ids.size==3 && demoPanel.plan.rows.size==7)
+    verify("edit five to three",demoPanel.plan.groups.single().ids.size==3 && demoPanel.plan.rows.size==offline.data.size-2)
     demoPanel.undo()
     verify("undo group edit",demoPanel.plan.groups.single()==group)
     practice.choices.add(8);offline.groupCard(group)
-    verify("disband without removing lamps",demoPanel.plan.groups.isEmpty() && demoPanel.plan.devices.size==9)
+    verify("disband without removing lamps",demoPanel.plan.groups.isEmpty() && demoPanel.plan.devices.size==offline.data.size)
     practice.inputValue="Свет";practice.chosenLamps=group.ids.take(2);offline.editGroup(null)
     verify("new pair from picker",demoPanel.plan.groups.single().name=="Свет" && practice.plan?.groups?.single()?.ids?.size==2)
     practice.choices.add(1);offline.menu()

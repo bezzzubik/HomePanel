@@ -23,7 +23,7 @@ private fun Paintboard.arcBand(origin:Pt,r:Double,start:Double,extent:Double,w:D
         line(p,q,if(a==b)a else interpolate(a,b,t),w);p=q
     }
 }
-private enum class Page { ACTIONS, MEMBERS, BRIGHT, WHITE_TEMP, HEAT, COLOR, PRESETS, EFFECTS, POWER, DETAILS }
+private enum class Page { ACTIONS, MEMBERS, BRIGHT, WHITE_TEMP, HEAT, COLOR, PRESETS, EFFECTS, REMOTE, POWER, DETAILS }
 private data class Petal(val id:String,val name:String,val icon:String,
     val fill:Int=MINT,val ink:Int=TEAL,val chip:Int?=null,val action:()->Unit)
 private data class Touch(val id:String,val pos:Pt,val radius:Double,val box:Box?=null,val action:()->Unit){
@@ -276,6 +276,17 @@ class Radial(private val panel:Panel) {
         val d=selected
         val petals=mutableListOf<Petal>()
         val enabled=waiting || controllable
+        if(panel.live && !forGroup && d.hasRemote){
+            if(enabled && d.remote.keys.isNotEmpty())
+                petals+=Petal("remote","Пульт","remote",ICE,BLUE){switch(Page.REMOTE)}
+            if(enabled)for(action in d.remote.speech){
+                petals+=Petal("station:"+action.name,if(action==StationAction.COMMAND)"Команда" else "Озвучить",
+                    "speaker",MINT,TEAL){hub?.stationCommand(d.id,action)}
+            }
+            if(d.isStation && hub?.writable==true && hub?.simulation==false && StationAction.COMMAND !in d.remote.speech)
+                petals+=Petal("draft","Telegram","speaker",ICE,BLUE){hub?.stationDraft()}
+            petals+=Petal("scenarios","Сценарии","devices",PEACH,COPPER){hub?.scenarioMenu()}
+        }
         val on=if(forGroup)lamps.any{it.power==true} else d.power==true
         val powerAvailable=if(forGroup)groupPowerAllowed(lamps,!on) else
             d.canPower && d.power!=null && d.kind in listOf(Kind.LIGHT,Kind.KETTLE,Kind.SOCKET) &&
@@ -522,12 +533,32 @@ class Radial(private val panel:Panel) {
         text(if(count>1)"Страница "+(page+1)+" из "+count else "Выберите свет",center+Pt(.0,142.0),15.0,GRAY,false,.5)
         pager(presets.size,chunk,page){page=it}
     }
+    private fun Paintboard.remote(){
+        val device=selected
+        val keys=device.remote.keys
+        val chunk=6
+        if(page*chunk>=keys.size)page=0
+        fitted(label,center-Pt(.0,154.0),220.0,20.0,INK,true,.5)
+        fitted(if(controllable)"Пульт" else "Обновите данные",center-Pt(.0,129.0),240.0,15.5,GRAY,false,.5)
+        for((i,key) in keys.drop(page*chunk).take(chunk).withIndex()){
+            val id="key:"+key.type+":"+key.instance+":"+key.value
+            pill(id,key.label,if(i%2==0)-81.0 else 81.0,-65.0+62*(i/2),152.0,
+                controllable && !key.confirm,15.0){
+                if(controllable && selected.id==device.id)hub?.pressRemote(device.id,key)
+                else info("Обновите данные и проверьте доступ")
+            }
+        }
+        val pages=(keys.size+chunk-1)/chunk
+        fitted(if(keys.isEmpty())"Нет доступных кнопок" else if(pages>1)"Страница "+(page+1)+" из "+pages
+            else "Одно нажатие · одна команда",center+Pt(.0,121.0),264.0,15.0,GRAY,false,.5)
+        pager(keys.size,chunk,page){page=it}
+    }
     private fun Paintboard.effectLights(effect:LightEffect,samples:List<LightFrame>,running:Boolean){
         val single=samples.size==1
         val gap=if(running)62.0 else 52.0
         val base=if(single){if(running)37.0 else 22.0}else if(running)20.0 else 15.0
-        val origin=center-Pt(.0,if(running)42.0 else 81.0)
-        val garland=!single && effect==LightEffect.NEW_YEAR
+        val origin=center-Pt(.0,if(running)42.0 else 95.0)
+        val garland=!single && (effect==LightEffect.NEW_YEAR || effect==LightEffect.CHASE)
         fun wire(x:Double)=origin+Pt(x,-base*1.35-x*x*.0007)
         if(garland){
             val half=gap*samples.size/2
@@ -561,7 +592,7 @@ class Radial(private val panel:Panel) {
             targets.getOrNull(bulb)?:effect.frame(seconds,bulb,lampCount=count)
         }
         fitted(effect.title,center-Pt(.0,159.0),212.0,19.5,INK,true,.5)
-        fitted(label,center-Pt(.0,133.0),248.0,15.5,CAPTION,false,.5)
+        fitted(label,center-Pt(.0,137.0),234.0,15.5,CAPTION,false,.5)
         effectLights(effect,samples,running)
         val level=samples.first().brightness
         val stateText=when{
@@ -569,9 +600,9 @@ class Radial(private val panel:Panel) {
             targets.isEmpty()->"Запуск…"
             else->"Идёт эффект · $level %"
         }
-        fitted(stateText,center+Pt(.0,if(running)38.0 else -33.0),290.0,17.0,TEAL,true,.5)
+        fitted(stateText,center+Pt(.0,if(running)38.0 else -60.0),290.0,16.0,TEAL,true,.5)
         if(!running)for((i,choice) in LightEffect.entries.withIndex()){
-            pill("effect:"+choice.name,choice.title,if(i%2==0)-89.0 else 89.0,4.0+52*(i/2),170.0,choice==effect,14.2){
+            pill("effect:"+choice.name,choice.title,if(i%2==0)-83.0 else 83.0,-23.0+47*(i/2),158.0,choice==effect,14.2){
                 effectChoice=choice
                 previewStart=panel.clock()
             }
@@ -583,8 +614,8 @@ class Radial(private val panel:Panel) {
             lampsOn.isEmpty()->"Включите цветные лампы"
             else->"Выбрано · "+lampCount(lampsOn.size)
         }
-        fitted(hint,center+Pt(.0,if(running)69.0 else 97.0),316.0,15.5,CAPTION,false,.5)
-        val y=if(running)113.0 else 135.0
+        fitted(hint,center+Pt(.0,if(running)69.0 else 107.0),316.0,15.5,CAPTION,false,.5)
+        val y=if(running)113.0 else 142.0
         when{
             running->pill("stopEffect","Остановить",.0,y,197.0){if(playingHere)live.stopEffect()}
             live.playing!=null->pill("stopOther","Остановить там",.0,y,206.0,false){live.stopEffect()}
@@ -593,7 +624,7 @@ class Radial(private val panel:Panel) {
                 if(!live.startEffect(activeIds,lightsOnly,lampsOn,effectChoice))info("Проверьте доступность ламп")
             }
         }
-        fitted("Пока панель открыта",center+Pt(.0,if(running)157.0 else 172.0),181.0,14.0,GRAY,false,.5)
+        fitted("Пока панель открыта",center+Pt(.0,if(running)157.0 else 177.0),163.0,14.0,GRAY,false,.5)
     }
     private fun Paintboard.details(){
         val d=selected
@@ -694,6 +725,7 @@ class Radial(private val panel:Panel) {
                 Page.COLOR->colors()
                 Page.PRESETS->scenes()
                 Page.EFFECTS->effects()
+                Page.REMOTE->remote()
                 Page.DETAILS->details()
                 Page.POWER->confirmPanel()
                 else->Unit
