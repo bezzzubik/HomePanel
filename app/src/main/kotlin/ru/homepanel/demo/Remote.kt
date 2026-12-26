@@ -54,14 +54,16 @@ enum class StationAction(val title:String,val type:String,val instance:String){
 }
 
 data class Remote(val keys:List<RemoteKey> = emptyList(),val speech:Set<StationAction> = emptySet())
-val Thing.isStation get()=type=="devices.types.smart_speaker" || type.startsWith("devices.types.smart_speaker.")
-val Thing.hasRemote get()=kind==Kind.REMOTE || kind==Kind.STATION
+internal fun String.stationType()=this=="devices.types.smart_speaker" || startsWith("devices.types.smart_speaker.")
+internal fun String.remoteType()=this=="devices.types.media_device" || startsWith("devices.types.media_device.") ||
+    this=="devices.types.remote" || startsWith("devices.types.remote.") || this=="devices.types.smart_remote" ||
+    this=="devices.types.thermostat.ac"
+val Thing.isStation get()=type.stationType()
+val Thing.hasRemote get()=kind==Kind.REMOTE || isStation || remote.keys.isNotEmpty()
 
 internal fun remoteCapabilities(deviceType:String,caps:List<JsonObject>):Remote {
-    val speaker=deviceType=="devices.types.smart_speaker" || deviceType.startsWith("devices.types.smart_speaker.")
-    val media=speaker || deviceType.startsWith("devices.types.media_device") ||
-        deviceType=="devices.types.remote" || deviceType.startsWith("devices.types.remote.") ||
-        deviceType=="devices.types.thermostat.ac"
+    val speaker=deviceType.stationType()
+    val media=speaker || deviceType.remoteType()
     if(!media && caps.none{it.str("type")==BUTTON})return Remote()
     val keys=mutableListOf<RemoteKey>()
     val speech=mutableSetOf<StationAction>()
@@ -73,10 +75,11 @@ internal fun remoteCapabilities(deviceType:String,caps:List<JsonObject>):Remote 
             .filter{it.isNotBlank()}.distinct()
         if(instances.size>1)continue
         val instance=instances.singleOrNull()?:if(type==POWER)"on" else continue
-        if(instance.length>128 || instance.clean()!=instance)continue
+        if(instance.clean()!=instance)continue
         if(speaker)StationAction.entries.firstOrNull{it.type==type && it.instance==instance}?.let{speech+=it}
         if(type==BUTTON){
             val name=cap.str("name").clean().ifBlank{params?.str("name")?.clean().orEmpty()}
+                .ifBlank{params?.str("button_name")?.clean().orEmpty()}
             keys+=RemoteKey(name.ifBlank{"Кнопка $instance"},type,instance,JsonPrimitive(true),confirm=true)
             continue
         }
@@ -121,7 +124,11 @@ internal fun remoteCapabilities(deviceType:String,caps:List<JsonObject>):Remote 
             }
         }
     }
-    return Remote(keys.distinct().take(128),speech)
+    val unique=keys.distinctBy{Triple(it.type,it.instance,it.value)}.take(128)
+    val repeated=unique.groupingBy{it.label}.eachCount()
+    return Remote(unique.mapIndexed{i,key->
+        if(repeated[key.label]==1)key else key.copy(label=(i+1).toString()+" · "+key.label)
+    },speech)
 }
 
 data class YandexScenario(val id:String,val name:String,val home:String="")

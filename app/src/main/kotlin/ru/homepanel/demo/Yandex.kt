@@ -115,9 +115,7 @@ data class Thing(val id:String,val name:String,val home:String,val room:String,v
         isStation->Kind.STATION
         type.startsWith("devices.types.light")->Kind.LIGHT
         type.contains("kettle")->Kind.KETTLE
-        remote.keys.isNotEmpty() || type.startsWith("devices.types.media_device") ||
-            type=="devices.types.remote" || type.startsWith("devices.types.remote.") ||
-            type=="devices.types.thermostat.ac"->Kind.REMOTE
+        remote.keys.isNotEmpty() || type.remoteType()->Kind.REMOTE
         type.contains("socket") || type.contains("switch")->Kind.SOCKET
         type.contains("motion") || type.contains("presence") || motion!=null->Kind.MOTION
         type.contains("sensor") || data.any{it.type=="temperature"} ->Kind.SENSOR

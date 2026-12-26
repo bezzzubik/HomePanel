@@ -144,8 +144,9 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
     }
     fun menu(){
         if(simulation){
-            host.menu("Тестовый дом","Все команды выполняются локально. Аккаунт Яндекса не подключён.",listOf("Группы устройств","Выйти из тестового дома","Сценарии Яндекса")){
-                when(it){0->groupsMenu();1->logout();2->scenarioMenu()}
+            host.menu("Тестовый дом","Все команды выполняются локально. Аккаунт Яндекса не подключён.",
+                listOf("Группы устройств","Выйти из тестового дома","Сценарии Яндекса","Пульты и Станции")){
+                when(it){0->groupsMenu();1->logout();2->scenarioMenu();3->remoteMenu()}
             }
             return
         }
@@ -166,6 +167,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         }
         val mode=if(writable)"Просмотр и управление" else "Только просмотр"
         val options=mutableListOf("Обновить список и состояния","Выбрать дом",if(writable)"Войти только для просмотра" else "Разрешить управление","Отключить и вернуться в деморежим","Диагностика сети","Сценарии Яндекса")
+        options+="Пульты и Станции"
         if(writable)options+="Команда Станции через Telegram"
         host.menu("Яндекс · "+title,mode+"\n"+status+"\nОбновление на открытой панели",options){
             when(it){
@@ -175,7 +177,8 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 3->host.confirm("Удалить токен с панели? Расстановка сохранится. Полностью отозвать доступ можно в Яндекс ID."){logout()}
                 4->diagnostics()
                 5->scenarioMenu()
-                6->stationDraft()
+                6->remoteMenu()
+                7->stationDraft()
             }
         }
     }
@@ -670,6 +673,27 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             if(active)host.notice(status)
             paint();schedule(500)
         },{failed(it,active)})
+    }
+
+    private fun remoteMenu(){
+        val s=session?:return
+        val home=current?:return
+        val items=data.values.filter{it.hasRemote}.sortedBy{localName(it)}
+        val names=items.map{d->
+            val room=d.room.takeIf{it.isNotBlank()}?.let{" · "+it}.orEmpty()
+            localName(d)+room+" · "+if(d.remote.keys.isNotEmpty())"кнопок "+d.remote.keys.size else stateOf(d)
+        }
+        val hint=if(items.isEmpty())"Яндекс не передал пульты или колонки. " else ""
+        host.menu("Пульты и Станции",hint+"Выберите технику, которой управляет ИК-пульт. "+
+            "Если обученная кнопка не видна, назначьте её сценарию в «Доме с Алисой».",
+            names+listOf("Сценарии Яндекса","Обновить список")){i->
+            if(session!==s || activeHome!=home.id || closed)return@menu
+            when(i){
+                items.size->scenarioMenu()
+                items.size+1->refresh(true)
+                else->items.getOrNull(i)?.let{detail(it.id)}
+            }
+        }
     }
 
     fun pressRemote(id:String,key:RemoteKey){

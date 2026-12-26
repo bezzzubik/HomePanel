@@ -142,6 +142,12 @@ private fun remoteUi(folder:File,verify:(String,Boolean)->Unit){
     fun open(key:String){menu.close();panel.pickOnMap(panel.plan.devices.indexOfFirst{it.key==key});draw()}
     try{
         hub.openPractice();draw()
+        host.choices.add(3);hub.menu()
+        val learned=host.options.indexOfFirst{it.startsWith("Гирлянда · ИК")}
+        verify("IR-only virtual device appears next to TV and Station",learned>=0 &&
+            host.options.any{it.startsWith("Пульт ТВ")} && host.options.any{it.startsWith("Станция")})
+        host.choices.addAll(listOf(3,learned,1));hub.menu()
+        verify("named learned buttons accessible without a map icon",host.options==listOf("Питание","Сменить режим"))
         open("test-remote");press("remote")
         verify("six remote buttons and paging",menu.ids.count{it.startsWith("key:")}==6 && "next" in menu.ids)
         check(ImageIO.write(panel.render(),"png",File(folder,"remote.png")))

@@ -45,7 +45,11 @@ fun practiceHouse(now:Long):Home {
         {"type":"devices.capabilities.quasar.server_action","parameters":{"instance":"text_action"}},
         {"type":"devices.capabilities.quasar","parameters":{"instance":"tts"}}
     ]""")
-    val devices=lamps+listOf(pot,light(0),sensor,motion,tv,speaker)
+    val ir=practiceRemote("test-ir","Гирлянда · ИК","devices.types.other","""[
+        {"type":"devices.capabilities.custom.button","name":"Питание","instance":"1","retrievable":false},
+        {"type":"devices.capabilities.custom.button","name":"Сменить режим","instance":"2","retrievable":false}
+    ]""")
+    val devices=lamps+listOf(pot,light(0),sensor,motion,tv,speaker,ir)
     return Home(PRACTICE_HOME,"Тестовый дом",devices.map{simulate(it,null,now)},
         listOf(YandexScenario("demo-music","Праздничная музыка"),YandexScenario("demo-stop","Остановить музыку")))
 }
