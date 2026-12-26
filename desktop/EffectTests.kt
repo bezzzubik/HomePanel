@@ -142,8 +142,12 @@ private fun holidayControls(folder:File,verify:(String,Boolean)->Unit){
         val start=hub.data.toMap()
         open(single)
         touch("effect:AURORA");press("startEffect")
+        // Move the fake clock through a full frame. An earlier sample can
+        // still round to the starting RGB during the eased fade.
+        time+=750_000_000L
         host.waitFor{hub.effectPreview(single)!=null}
         verify("rapid selection and start affect just the chosen light",hub.playing==LightEffect.AURORA &&
+            hub.effectPreview(single)==LightEffect.AURORA.frame(.75,initial=LightFrame.from(start.getValue(single))) &&
             hub.data.getValue(single).tone.rgb!=start.getValue(single).tone.rgb &&
             group.ids.all{hub.data[it]==start[it]})
         press("stopEffect")
