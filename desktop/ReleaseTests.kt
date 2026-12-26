@@ -6,6 +6,7 @@ import java.security.MessageDigest
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 
 fun releaseTests(dir:File,verify:(String,Boolean)->Unit) {
     verifyAndroidTrust(dir,verify)
@@ -34,14 +35,21 @@ fun releaseTests(dir:File,verify:(String,Boolean)->Unit) {
 
 private fun verifyAndroidTrust(dir:File,verify:(String,Boolean)->Unit) {
     val main=File(dir.canonicalFile.parentFile.parentFile,"app/src/main")
-    val cert=File(main,"res/raw/isrg_root_x1.pem").inputStream().use {
-        CertificateFactory.getInstance("X.509").generateCertificates(it).single() as X509Certificate
+    fun fingerprints(name:String)=File(main,"res/raw/$name.pem").inputStream().use { input ->
+        CertificateFactory.getInstance("X.509").generateCertificates(input).map {
+            val cert=it as X509Certificate
+            check(cert.basicConstraints>=0 && cert.issuerX500Principal==cert.subjectX500Principal)
+            cert.verify(cert.publicKey)
+            cert.checkValidity()
+            MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+                .joinToString(""){ byte->"%02x".format(byte.toInt() and 255) }
+        }
     }
-    val fingerprint=MessageDigest.getInstance("SHA-256").digest(cert.encoded)
-        .joinToString(""){ "%02x".format(it.toInt() and 255) }
-    cert.verify(cert.publicKey)
-    verify("official self-signed ISRG Root X1",cert.basicConstraints>=0 &&
-        fingerprint=="96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6")
+    verify("official self-signed ISRG Root X1",fingerprints("isrg_root_x1")==listOf(
+        "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"))
+    verify("official self-signed Sectigo server roots E46 and R46",fingerprints("sectigo_server_roots")==listOf(
+        "c90f26f0fb1b4018b22227519b5ca2b53e2ca5b3be5cf18efe1bef47380c5383",
+        "7bb647a62aeeac88bf257aa522d01ffea395e0ab45c73f93f65654ec38f25a06"))
     val xml=DocumentBuilderFactory.newInstance().apply{
         setFeature("http://apache.org/xml/features/disallow-doctype-decl",true)
     }.newDocumentBuilder()
@@ -49,24 +57,29 @@ private fun verifyAndroidTrust(dir:File,verify:(String,Boolean)->Unit) {
     val manifest=read("AndroidManifest.xml")
     verify("trust policy linked from app manifest",manifest.getElementsByTagName("application")
         .item(0).attributes.getNamedItem("android:networkSecurityConfig").nodeValue=="@xml/network_security_config")
+    fun Element.elements(tag:String):List<Element>{
+        val nodes=getElementsByTagName(tag)
+        return (0 until nodes.length).map{nodes.item(it) as Element}
+    }
+    fun Element.sources()=elements("certificates").map{it.getAttribute("src")}
     for(qualifier in listOf("xml","xml-v25")){
         val policy=read("res/$qualifier/network_security_config.xml")
-        val base=policy.getElementsByTagName("base-config").item(0)
-        val roots=policy.getElementsByTagName("certificates")
-        val domains=policy.getElementsByTagName("domain")
-        val names=(0 until domains.length).map{
-            val d=domains.item(it)
-            check(d.attributes.getNamedItem("includeSubdomains").nodeValue=="false")
-            d.textContent
-        }
-        val sources=(0 until roots.length).map{roots.item(it).attributes.getNamedItem("src").nodeValue}
+        val base=policy.elements("base-config").single()
+        val configs=policy.elements("domain-config")
         verify("system trust and HTTPS by default ($qualifier)",
-            base.attributes.getNamedItem("cleartextTrafficPermitted").nodeValue=="false" &&
-            roots.item(0).parentNode.parentNode==base && sources.first()=="system")
-        if(qualifier=="xml")verify("API 24 trusts X1 only on release file hosts",
-            names==listOf("release-assets.githubusercontent.com","objects.githubusercontent.com") &&
-            sources==listOf("system","system","@raw/isrg_root_x1") &&
-            roots.item(2).parentNode.parentNode==domains.item(0).parentNode)
-        else verify("API 25+ trusts system roots exclusively",names.isEmpty() && sources==listOf("system"))
+            base.sources()==listOf("system") && (configs+base).all{it.getAttribute("cleartextTrafficPermitted")=="false"} &&
+            policy.sources().size==1+configs.sumOf{it.sources().size})
+        val rules=configs.associate{config->
+            check(config.parentNode==policy)
+            config.elements("domain").map{
+                check(it.getAttribute("includeSubdomains")=="false")
+                it.textContent
+            }.toSet() to config.sources()
+        }
+        if(qualifier=="xml")verify("API 24 scopes extra roots to exact GitHub hosts",
+            configs.size==2 && rules==mapOf(
+                setOf("api.github.com","github.com") to listOf("system","@raw/sectigo_server_roots"),
+                setOf("release-assets.githubusercontent.com","objects.githubusercontent.com") to listOf("system","@raw/isrg_root_x1")))
+        else verify("API 25+ trusts system roots exclusively",configs.isEmpty() && policy.sources()==listOf("system"))
     }
 }

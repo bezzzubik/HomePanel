@@ -1,13 +1,19 @@
 package ru.homepanel.demo
 
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.net.URI
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.cert.CertPathValidatorException
 import java.security.cert.Certificate
+import java.security.cert.CertificateExpiredException
+import java.security.cert.CertificateNotYetValidException
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLProtocolException
 
 private const val testSha="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 private const val testTag="v1.2.3"
@@ -75,6 +81,59 @@ fun updateTests(folder:File,verify:(String,Boolean)->Unit){
     }.latest()
     verify("API limit uses legacy feed without hammering GitHub",limited==expected && delays.isEmpty() &&
         seen.last().toString()=="https://github.com/bezzzubik/HomePanel/releases/latest/download/update.json")
+    val cdn="https://release-assets.githubusercontent.com/file?sig=private"
+    val fallback=client{
+        when(seen.size){
+            1->throw SSLHandshakeException("api")
+            2->Reply(it,302,location=cdn)
+            else->Reply(it,body=testManifest)
+        }
+    }.latest()
+    verify("API TLS failure switches directly to an independent HTTPS check",
+        fallback==expected && delays.isEmpty() && seen.size==3 && seen[0].host=="api.github.com" &&
+        seen[1].toString()=="https://github.com/bezzzubik/HomePanel/releases/latest/download/update.json" &&
+        seen[2].toString()==cdn && replies.all{it.getRequestProperty("Authorization")==null && !it.instanceFollowRedirects})
+    fun taggedFallback(body:String)=client{
+        when(seen.size){
+            1->Reply(it,body=testListing)
+            2->throw IOException(SSLHandshakeException("tag"))
+            else->Reply(it,body=body)
+        }
+    }.latest()
+    verify("TLS on version lookup keeps the known release tag",taggedFallback(testManifest)==expected &&
+        delays.isEmpty() && seen.last().toString()==testApk.replace("HomePanel.apk","update.json"))
+    for(body in listOf(testManifest.replace("1.2.3","1.2.4"),testManifest.replace("\"bytes\":3","\"bytes\":4"),
+            testManifest.replace(testSha,"a".repeat(64)))){
+        val detail=failure{taggedFallback(body)}
+        verify("TLS fallback rejects a conflict with API metadata",seen.size==3 && "расходятся" in detail)
+    }
+    for(url in listOf("http://github.com/","https://api.github.com/","https://example.org/")){
+        val detail=failure{client{
+            if(seen.size==1)throw SSLHandshakeException("api")
+            Reply(it,302,location=url)
+        }.latest()}
+        verify("TLS fallback rejects unsafe redirect to $url",seen.size==2 && "Небезопасное" in detail)
+    }
+    fun handshake(cause:Throwable)=SSLHandshakeException(cdn).apply{initCause(cause)}
+    for((error,hint) in listOf(
+        handshake(CertificateExpiredException(cdn)) to "дату и время",
+        handshake(CertificateNotYetValidException(cdn)) to "дату и время",
+        handshake(CertPathValidatorException(cdn,null,null,-1,CertPathValidatorException.BasicReason.EXPIRED)) to "дату и время",
+        handshake(CertPathValidatorException(cdn)) to "цепочку сертификатов",
+        SSLPeerUnverifiedException(cdn) to "подлинность",
+        SSLProtocolException(cdn) to "протокола"
+    )){
+        val detail=failure{client{
+            when(seen.size){
+                1->throw error
+                2->Reply(it,302,location=cdn)
+                else->throw SSLHandshakeException(cdn)
+            }
+        }.latest()}
+        verify("TLS diagnostic for $hint hides URLs and reports both hosts",seen.size==3 && delays.isEmpty() &&
+            "api.github.com" in detail && "Резервная проверка" in detail && "release-assets.githubusercontent.com" in detail &&
+            hint in detail && "sig=" !in detail && "private" !in detail)
+    }
     val missingDigest=client{Reply(it,body=if(seen.size==1)
         testListing.replace("\"sha256:$testSha\"","null") else testManifest)}.latest()
     verify("missing API digest uses tagged manifest",missingDigest==expected &&
@@ -101,7 +160,6 @@ fun updateTests(folder:File,verify:(String,Boolean)->Unit){
     verify("combined DNS diagnostic contains only host names",seen.size==6 && "DNS" in noDns &&
         "api.github.com" in noDns && "github.com" in noDns && "not for display" !in noDns)
     val dest=File(folder,"test-download.apk")
-    val cdn="https://release-assets.githubusercontent.com/file?sig=private"
     val tls=failure{client{
         if(seen.size==1)Reply(it,302,location=cdn) else throw SSLHandshakeException(cdn)
     }.download(release,dest)}
