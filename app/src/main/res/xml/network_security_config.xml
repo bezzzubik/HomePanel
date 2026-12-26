@@ -7,6 +7,14 @@
     </base-config>
     <!-- minSdk 24. API 25+ uses xml-v25 and the system roots alone. -->
     <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">api.github.com</domain>
+        <domain includeSubdomains="false">github.com</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/sectigo_server_roots" />
+        </trust-anchors>
+    </domain-config>
+    <domain-config cleartextTrafficPermitted="false">
         <domain includeSubdomains="false">release-assets.githubusercontent.com</domain>
         <domain includeSubdomains="false">objects.githubusercontent.com</domain>
         <trust-anchors>

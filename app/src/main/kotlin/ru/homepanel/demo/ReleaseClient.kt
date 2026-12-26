@@ -10,8 +10,16 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.UnknownHostException
+import java.security.cert.CertPathValidatorException
+import java.security.cert.CertPathValidatorException.BasicReason
+import java.security.cert.CertificateException
+import java.security.cert.CertificateExpiredException
+import java.security.cert.CertificateNotYetValidException
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLProtocolException
 
 // Only these descriptions may reach the UI. Redirect URLs contain temporary
 // credentials, so never display a URL, response body or exception message.
@@ -20,6 +28,29 @@ class UpdateFailure(val detail:String, val temporary:Boolean=false,
 
 private const val apiBase="https://api.github.com/repos/bezzzubik/HomePanel"
 private const val smallLimit=16384
+
+// Android can wrap a TLS failure in an IOException. Inspect types only, never
+// provider-specific error text. Only an API request can switch to the feed.
+private fun tlsFailure(host:String,error:IOException):UpdateFailure? {
+    val causes=generateSequence<Throwable>(error){it.cause}.take(8).toList()
+    if(causes.none{it is SSLException})return null
+    val reason=when{
+        causes.any{it is CertificateExpiredException || it is CertificateNotYetValidException ||
+            it is CertPathValidatorException && (it.reason==BasicReason.EXPIRED || it.reason==BasicReason.NOT_YET_VALID)} ->
+            "Сертификат недействителен на текущую дату. Проверьте дату и время устройства."
+        causes.any{it is SSLPeerUnverifiedException} ->
+            "Не удалось подтвердить подлинность сервера. Попробуйте другую сеть."
+        causes.any{it is CertificateException || it is CertPathValidatorException} ->
+            "Android не смог проверить цепочку сертификатов. Попробуйте другую сеть."
+        causes.any{it is SSLProtocolException} ->
+            "Ошибка протокола TLS. Попробуйте другую сеть."
+        causes.any{it is SSLHandshakeException} ->
+            "Не удалось согласовать параметры защиты. Проверьте дату и время устройства и попробуйте другую сеть."
+        else -> "Сбой защищённого соединения. Попробуйте другую сеть."
+    }
+    return UpdateFailure("$host · TLS. $reason",allowManifest=host=="api.github.com")
+}
+
 private data class PublishedApk(val tag:String,val bytes:Long,val hash:String?) {
     fun check(r:PanelRelease):PanelRelease {
         if(tag!="v"+r.version || bytes!=r.bytes || hash!=null && hash!=r.sha256)
@@ -155,8 +186,8 @@ class ReleaseClient(
             }catch(e:UpdateFailure){throw e}
             catch(e:InterruptedException){throw e}
             catch(e:Exception){
+                if(e is IOException)tlsFailure(host,e)?.let{throw it}
                 throw when(e){
-                    is SSLException -> UpdateFailure("Не удалось установить защищённое соединение с $host (TLS). Проверьте дату и время устройства и сертификаты сети.")
                     is UnknownHostException -> UpdateFailure("Не удалось найти $host (DNS).",true,true)
                     is SocketTimeoutException -> UpdateFailure("Превышено время ожидания ответа от $host.",true,true)
                     is SocketException -> UpdateFailure("Ошибка подключения к $host.",true,true)
