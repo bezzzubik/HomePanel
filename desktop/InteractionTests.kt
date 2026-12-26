@@ -185,7 +185,7 @@ fun interactionTests(folder:File,verify:(String,Boolean)->Unit){
         verify("mixed group has neutral icon",panel.visual(panel.plan.devices.first()).kind==Kind.OTHER)
         verify("large group paginated",menu.ids.count{it.startsWith("member:")}==6 && "next" in menu.ids)
         press("next")
-        verify("all remaining members accessible",menu.ids.count{it.startsWith("member:")}==3)
+        verify("all remaining members accessible",menu.ids.count{it.startsWith("member:")}==all.devices.size-6)
         press("center")
         verify("no all-device start on a mixed group","power" !in menu.ids && "heat" !in menu.ids)
         val kettle=hub.data.getValue("test-pot")

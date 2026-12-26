@@ -1,5 +1,7 @@
 package ru.homepanel.demo
 
+import com.google.gson.JsonParser
+
 const val PRACTICE_HOME="local:homepanel:lighting-demo"
 fun lampCount(n:Int):String {
     val word=when{
@@ -24,7 +26,28 @@ fun practiceHouse(now:Long):Home {
         true,null,false,null,listOf(Reading("Температура","22,6 °C",now,"temperature")),null,0,now)
     val motion=Thing("test-motion","Движение",PRACTICE_HOME,"Коридор","devices.types.sensor.motion",
         true,null,false,null,listOf(Reading("Движение","Не обнаружено",now,"motion")),false,now-480000,now)
-    return Home(PRACTICE_HOME,"Тестовый дом",(lamps+listOf(pot,light(0),sensor,motion)).map{simulate(it,null,now)})
+    fun practiceRemote(id:String,name:String,type:String,caps:String):Thing{
+        val metadata=JsonParser.parseString(caps).asJsonArray.map{it.asJsonObject}
+        return Thing(id,name,PRACTICE_HOME,"Студия",type,true,null,false,null,emptyList(),null,0,now,
+            remote=remoteCapabilities(type,metadata))
+    }
+    val tv=practiceRemote("test-remote","Пульт ТВ","devices.types.media_device.tv","""[
+        {"type":"devices.capabilities.on_off","retrievable":false},
+        {"type":"devices.capabilities.custom.button","name":"Меню","instance":"1"},
+        {"type":"devices.capabilities.range","parameters":{"instance":"volume","random_access":false}},
+        {"type":"devices.capabilities.range","parameters":{"instance":"channel","random_access":false}},
+        {"type":"devices.capabilities.toggle","parameters":{"instance":"mute"}},
+        {"type":"devices.capabilities.toggle","parameters":{"instance":"pause"}}
+    ]""")
+    val speaker=practiceRemote("test-station","Станция","devices.types.smart_speaker","""[
+        {"type":"devices.capabilities.range","parameters":{"instance":"volume"}},
+        {"type":"devices.capabilities.toggle","parameters":{"instance":"pause"}},
+        {"type":"devices.capabilities.quasar.server_action","parameters":{"instance":"text_action"}},
+        {"type":"devices.capabilities.quasar","parameters":{"instance":"tts"}}
+    ]""")
+    val devices=lamps+listOf(pot,light(0),sensor,motion,tv,speaker)
+    return Home(PRACTICE_HOME,"Тестовый дом",devices.map{simulate(it,null,now)},
+        listOf(YandexScenario("demo-music","Праздничная музыка"),YandexScenario("demo-stop","Остановить музыку")))
 }
 fun simulate(d:Thing,target:Target?,now:Long):Thing {
     require(d.home==PRACTICE_HOME)

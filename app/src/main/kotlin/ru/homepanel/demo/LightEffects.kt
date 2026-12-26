@@ -50,14 +50,20 @@ enum class LightEffect(val title:String,val shortTitle:String,val icon:String){
     SLOW_FIRE("Медленный огонь","Огонь","fire"),
     NEW_YEAR("Новый год","Новый год","tree"),
     AURORA("Северное сияние","Сияние","aurora"),
-    GOLDEN_SPARKS("Золотые искры","Искры","preset");
+    GOLDEN_SPARKS("Золотые искры","Искры","preset"),
+    CHASE("Бегущие огни","Огни","effects"),
+    SNOW("Снежный вихрь","Вихрь","snow");
 
     // Never advance more than one normal step, even after a slow reply.
     val intervalMs=750L
     fun advanceSeconds(elapsedNanos:Long)=(elapsedNanos/1e9).coerceIn(0.0,intervalMs/1000.0)
 
     fun frame(seconds:Double,index:Int=0,initial:LightFrame?=null,lampCount:Int=1):LightFrame{
-        val fadeSeconds=if(this==SLOW_FIRE)24.0 else 18.0
+        val fadeSeconds=when(this){
+            SLOW_FIRE->24.0
+            CHASE,SNOW->3.0
+            else->18.0
+        }
         fun ease(t:Double)=t*t*(3-2*t)
         fun light(hue:Double,saturation:Double,level:Double):LightFrame{
             val color=hsvToRgb(hue,saturation,100.0)!!
@@ -78,10 +84,11 @@ enum class LightEffect(val title:String,val shortTitle:String,val icon:String){
                 val glow=.5+.37*wave(132.0,-.8)+.10*wave(85.0,phase)+.03*wave(56.0,1.5+phase)
                 light(9+28*glow+2*wave(82.0,phase),100-13*glow,28+46*glow)
             }
-            NEW_YEAR->{
-                // Start six seconds into red so a three-bulb fixture opens
-                // with red, green and gold instead of two yellow-greens.
-                val position=(cycle(96.0,6.0)%1.0)*garland.size
+            NEW_YEAR,CHASE->{
+                // Offset by 1/16 of a turn so three bulbs start in red, green and gold.
+                // Speed up the wave without increasing the rate of network commands.
+                val period=if(this==CHASE)12.0 else 96.0
+                val position=(cycle(period,period/16)%1.0)*garland.size
                 val i=position.toInt()
                 val a=garland[i]
                 val b=garland[(i+1)%garland.size]
@@ -97,6 +104,11 @@ enum class LightEffect(val title:String,val shortTitle:String,val icon:String){
                 val wave=.5+.5*cos(2*PI*cycle(30.0))
                 val sparkle=wave*wave
                 light(31+12*sparkle,84-46*sparkle,42+36*sparkle)
+            }
+            SNOW->{
+                val angle=2*PI*cycle(9.0)
+                val crest=.5+.5*cos(angle)
+                light(218+38*sin(angle),80-69*crest*crest,46+36*crest)
             }
         }
     }

@@ -89,6 +89,24 @@ fun effectTests(folder:File,verify:(String,Boolean)->Unit){
     val colours=(0..2).map{wireColor(LightEffect.NEW_YEAR.frame(.0,it,lampCount=3)).h}
     verify("three-bulb New Year opens in red, green and gold",
         colours[0] in 0..10 && colours[1] in 100..150 && colours[2] in 30..45)
+    for((effect,period) in listOf(LightEffect.CHASE to 12.0,LightEffect.SNOW to 9.0)){
+        val start=LightFrame(0xE2B477,28)
+        val steps=(period/step).toInt()
+        verify("$effect speeds up the loop without speeding up the network",
+            effect.intervalMs==750L && effect.advanceSeconds(2_000_000_000)==step &&
+            effect.frame(0.0,initial=start)==start && effect.frame(3.0,initial=start)==effect.frame(0.0))
+        for(count in listOf(1,2,3,5)){
+            val colors=(0 until count).map{effect.frame(.0,it,lampCount=count)}
+            verify("$effect shifts across $count lights and loops without blackouts",colors.distinct().size==count &&
+                (0 until count).all{i->
+                    val cycle=(0..steps).map{effect.frame(it*step,i,lampCount=count)}
+                    cycle.first()==cycle.last() && cycle.distinct().size>=10 &&
+                        cycle.all{it.brightness in 40..85 && it.targets(d).size==1 && it.targets(rgb).size==2} &&
+                        cycle.zipWithNext().all{(a,b)->abs(a.brightness-b.brightness)<=13} &&
+                        effect.frame(period/count,i,lampCount=count)==colors[(i+1)%count]
+                })
+        }
+    }
     holidayControls(folder,verify)
     practiceEffect(folder,verify)
     networkEffect(verify)
@@ -117,7 +135,11 @@ private fun holidayControls(folder:File,verify:(String,Boolean)->Unit){
         val group=panel.plan.groups.single()
         val before=hub.data.toMap()
         open(group.anchor)
-        for(effect in LightEffect.entries)press("effect:"+effect.name)
+        for(effect in LightEffect.entries){
+            val id="effect:"+effect.name
+            press(id)
+            verify("$effect selector stays inside the circle",menu.spot(id)!!.distance(menu.center)<135)
+        }
         press("effect:NEW_YEAR")
         verify("all effect previews are local and keep the lights unchanged",
             menu.previewing && hub.playing==null && hub.data==before)
@@ -138,6 +160,13 @@ private fun holidayControls(folder:File,verify:(String,Boolean)->Unit){
         hub.groupCard(group)
         verify("card names the active effect","Остановить · Новый год" in host.options)
         press("stopEffect")
+        for(effect in listOf(LightEffect.CHASE,LightEffect.SNOW)){
+            press("effect:"+effect.name)
+            press("startEffect")
+            verify("$effect starts on the entire chandelier",hub.playing==effect &&
+                group.ids.all{hub.effectOn(listOf(it))} && !hub.effectOn(listOf("test-light-0")))
+            press("stopEffect")
+        }
         val single="test-light-0"
         val start=hub.data.toMap()
         open(single)

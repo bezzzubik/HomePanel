@@ -295,6 +295,20 @@ class MainActivity: Activity(), Platform {
         }
     }
     override fun notice(message:String){Toast.makeText(this,message,Toast.LENGTH_SHORT).show()}
+    override fun stationText(title:String,done:(String)->Unit){
+        val field=EditText(this).apply{
+            isSaveEnabled=false
+            setSingleLine(true)
+            hint="Введите фразу для Станции"
+            filters=arrayOf(InputFilter.LengthFilter(250))
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val dialog=AlertDialog.Builder(this).setTitle(title).setView(field)
+            .setPositiveButton("Далее"){_,_->done(field.text.toString())}
+            .setNegativeButton("Отмена",null).create()
+        dialog.setOnDismissListener{field.text.clear()}
+        dialog.show()
+    }
     override fun input(title:String,current:String,done:(String)->Unit) {
         val field=EditText(this)
         field.setSingleLine(true);field.setText(current);field.selectAll()

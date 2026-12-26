@@ -15,8 +15,8 @@ import kotlin.math.*
 
 const val API="https://api.iot.yandex.net/v1.0"
 const val AUTH="https://oauth.yandex.ru"
-private const val POWER="devices.capabilities.on_off"
-private const val RANGE="devices.capabilities.range"
+internal const val POWER="devices.capabilities.on_off"
+internal const val RANGE="devices.capabilities.range"
 
 fun b64url(bytes:ByteArray):String {
     val alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -93,12 +93,12 @@ object Tls:Wire {
         }finally{conn.disconnect()}
     }
 }
-private fun JsonObject.obj(key:String)=get(key)?.takeIf{it.isJsonObject}?.asJsonObject
-private fun JsonObject.items(key:String)=get(key)?.takeIf{it.isJsonArray}?.asJsonArray
+internal fun JsonObject.obj(key:String)=get(key)?.takeIf{it.isJsonObject}?.asJsonObject
+internal fun JsonObject.items(key:String)=get(key)?.takeIf{it.isJsonArray}?.asJsonArray
     ?.mapNotNull{if(it.isJsonObject)it.asJsonObject else null}.orEmpty()
-private fun JsonObject.str(key:String)=get(key)?.takeIf{it.isJsonPrimitive}?.asString.orEmpty()
-private fun JsonObject.num(key:String)=str(key).toDoubleOrNull()?.takeIf{it.isFinite()}
-private fun String.clean()=replace(Regex("[\\p{Cntrl}\\u202A-\\u202E\\u2066-\\u2069]")," ").trim().take(96)
+internal fun JsonObject.str(key:String)=get(key)?.takeIf{it.isJsonPrimitive}?.asString.orEmpty()
+internal fun JsonObject.num(key:String)=str(key).toDoubleOrNull()?.takeIf{it.isFinite()}
+internal fun String.clean()=replace(Regex("[\\p{Cntrl}\\u202A-\\u202E\\u2066-\\u2069]")," ").trim().take(96)
 fun decimal(value:Double)=String.format(Locale.ROOT,"%.2f",value).trimEnd('0').trimEnd('.').replace('.',',')
 fun whenText(ms:Long):String=SimpleDateFormat("dd.MM HH:mm:ss",Locale.ROOT).format(Date(ms))
 data class Reading(val name:String,val value:String,val time:Long=0,val type:String="")
@@ -110,10 +110,14 @@ data class Thing(val id:String,val name:String,val home:String,val room:String,v
                  val online:Boolean?,val power:Boolean?,val canPower:Boolean,val dimmer:Dimmer?,
                  val data:List<Reading>,val motion:Boolean?,val lastMotion:Long,val readAt:Long=0L,val error:String="",
                  val tone:LightTone=LightTone(),val heat:WaterHeat?=null,val heatBlocked:Boolean=false,
-                 val canKeepWarm:Boolean=false,val keepWarm:Boolean?=null) {
+                 val canKeepWarm:Boolean=false,val keepWarm:Boolean?=null,val remote:Remote=Remote()) {
     val kind get()=when {
+        isStation->Kind.STATION
         type.startsWith("devices.types.light")->Kind.LIGHT
         type.contains("kettle")->Kind.KETTLE
+        remote.keys.isNotEmpty() || type.startsWith("devices.types.media_device") ||
+            type=="devices.types.remote" || type.startsWith("devices.types.remote.") ||
+            type=="devices.types.thermostat.ac"->Kind.REMOTE
         type.contains("socket") || type.contains("switch")->Kind.SOCKET
         type.contains("motion") || type.contains("presence") || motion!=null->Kind.MOTION
         type.contains("sensor") || data.any{it.type=="temperature"} ->Kind.SENSOR
@@ -141,12 +145,13 @@ data class Thing(val id:String,val name:String,val home:String,val room:String,v
     }
     fun fresh(now:Long)=readAt>0L && now-readAt in 0..120000L && error.isEmpty()
 }
-data class Home(val id:String,val name:String,val devices:List<Thing>)
+data class Home(val id:String,val name:String,val devices:List<Thing>,val scenarios:List<YandexScenario> = emptyList())
 private val titles=mapOf("temperature" to "Температура","humidity" to "Влажность","battery_level" to "Заряд",
     "illumination" to "Освещённость","brightness" to "Яркость","open" to "Открытие","water_leak" to "Протечка",
     "pressure" to "Давление","power" to "Мощность","voltage" to "Напряжение","amperage" to "Ток",
     "co2_level" to "Углекислый газ","motion" to "Движение","presence" to "Присутствие","on" to "Питание",
-    "volume" to "Громкость","water_level" to "Уровень воды","tv_channel" to "Канал","work_speed" to "Скорость",
+    "volume" to "Громкость","channel" to "Канал","mute" to "Без звука","pause" to "Пауза",
+    "water_level" to "Уровень воды","tv_channel" to "Канал","work_speed" to "Скорость",
     "electricity_meter" to "Энергия","vibration" to "Вибрация","button" to "Кнопка","smoke" to "Дым")
 private val units=mapOf("celsius" to "°C","fahrenheit" to "°F","percent" to "%","lux" to "лк",
     "volt" to "В","ampere" to "А","watt" to "Вт","ppm" to "ppm","mmhg" to "мм рт. ст.","kelvin" to "K",
@@ -175,6 +180,7 @@ private fun parseThing(raw:JsonObject,base:Thing?,room:String,home:String,now:Lo
     val enabled=warm?.obj("state")?.get("value")?.takeIf{it.isJsonPrimitive && it.asJsonPrimitive.isBoolean}?.asBoolean
     for(item in raw.items("properties")+caps){
         val type=item.str("type")
+        if(type.startsWith("devices.capabilities.quasar") || type=="devices.capabilities.custom.button")continue
         val params=item.obj("parameters")
         val state=item.obj("state")
         val instance=state?.str("instance")?.ifBlank{null} ?: params?.str("instance").orEmpty()
@@ -260,7 +266,7 @@ private fun parseThing(raw:JsonObject,base:Thing?,room:String,home:String,now:Lo
     val online=when(raw.str("state")){"online"->true;"offline"->false;else->null}
     return Thing(id,raw.str("name").clean().ifBlank{base?.name?:"Устройство"},home,room,kind,online,power,canPower,
         dim,values,motion,last,now,tone=tone,heat=heat,heatBlocked=blocked,
-        canKeepWarm=warm!=null,keepWarm=enabled)
+        canKeepWarm=warm!=null,keepWarm=enabled,remote=remoteCapabilities(kind,caps))
 }
 
 class Yandex(private val wire:Wire=Tls,private val clock:()->Long=System::currentTimeMillis) {
@@ -311,11 +317,47 @@ class Yandex(private val wire:Wire=Tls,private val clock:()->Long=System::curren
             parseThing(device,null,room?.str("name")?.clean().orEmpty(),house,0)
         }.distinctBy{it.id}
         if(names.isEmpty())names["unassigned"]="Мой дом"
-        return names.map{(id,title)->Home(id,title,items.filter{it.home==id})}
+        // The public API lists scenarios for the account. It normally omits
+        // targets and household_id. Never guess a target from the scenario name.
+        val actions=scenarios(root)
+        return names.map{(id,title)->Home(id,title,items.filter{it.home==id},
+            actions.filter{it.home.isEmpty() || it.home==id})}
     }
     fun detail(session:Session,device:Thing):Thing {
         val raw=call("$API/devices/"+encode(device.id).replace("+","%20"),session)
         return parseThing(raw,device,device.room,device.home,clock())
+    }
+    fun runScenario(session:Session,home:Home,scenario:YandexScenario){
+        if(!session.write)throw Problem("Разрешён только просмотр")
+        if(!validScenarioId(scenario.id) || scenario !in home.scenarios ||
+            scenario.home.isNotEmpty() && scenario.home!=home.id)throw Problem("Обновите список сценариев")
+        call("$API/scenarios/"+scenario.id+"/actions",session,"")
+    }
+
+    fun press(session:Session,d:Thing,key:RemoteKey){
+        if(!d.hasRemote || key !in d.remote.keys)throw Problem("Эта кнопка недоступна")
+        sendOne(session,d,key.action())
+    }
+
+    fun station(session:Session,d:Thing,action:StationAction,text:String){
+        if(!d.isStation || action !in d.remote.speech)throw Problem("Яндекс не передал эту команду Станции")
+        sendOne(session,d,action.action(text))
+    }
+
+    private fun sendOne(session:Session,d:Thing,action:JsonObject){
+        if(!session.write)throw Problem("Разрешён только просмотр")
+        if(!d.fresh(clock()) || d.online!=true)throw Problem("Проверьте доступность устройства")
+        val device=JsonObject().apply{
+            addProperty("id",d.id)
+            add("actions",JsonArray().apply{add(action)})
+        }
+        val payload=JsonObject().apply{add("devices",JsonArray().apply{add(device)})}
+        val result=call("$API/devices/actions",session,payload.toString())
+        val reply=result.items("devices").singleOrNull{it.str("id")==d.id}
+        val state=reply?.items("capabilities")?.singleOrNull{
+            it.str("type")==action.str("type") && it.obj("state")?.str("instance")==action.obj("state")?.str("instance")
+        }?.obj("state")
+        if(state?.obj("action_result")?.str("status")!="DONE")throw Problem("Яндекс не подтвердил команду")
     }
     // Each lamp gets its own action result, even if the outer request succeeded.
     fun lights(session:Session,lamps:List<Thing>,target:Target):Set<String> {

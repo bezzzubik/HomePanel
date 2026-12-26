@@ -117,7 +117,7 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
                 }
                 fitted(value,Pt(X+W-23,y),96.0,15.5,if(t?.online==true)GREEN else GRAY,true,1.0)
                 icon("right",Pt(X+W-5,y),17.0,GRAY)
-            } else if(d.kind==Kind.SENSOR || d.kind==Kind.OTHER){
+            } else if(d.kind in listOf(Kind.SENSOR,Kind.OTHER,Kind.REMOTE,Kind.STATION)){
                 text("Демо",Pt(X+W-4,y),16.0,GRAY,true,1.0)
             } else if(!d.online || d.kind==Kind.MOTION) {
                 text(if(!d.online)"Вне сети" else "Тихо",Pt(X+W-4,y),16.0,if(!d.online) GRAY else 0x306C9A,true,1.0)
@@ -166,7 +166,8 @@ private class Controls(val panel:Panel,g:Paintboard):Paintboard by g {
         text("Новое устройство",Pt(X,151.0),25.0,INK,true)
         button(Box(1182.0,126.0,46.0,46.0),symbol="close"){panel.adding=false}
         text("Тип устройства",Pt(X,210.0),17.0,GRAY,true)
-        for((i,kind) in Kind.values().withIndex()){
+        // Remotes and speakers require capabilities from a connected home.
+        for((i,kind) in Kind.entries.filterNot{it==Kind.REMOTE || it==Kind.STATION}.withIndex()){
             val active=panel.newKind==kind
             val b=Box(X+(i%2)*198,236.0+(i/2)*93,188.0,82.0)
             border(b,16.0,if(active)MINT else WHITE,if(active)GREEN else FAINT,1.5)

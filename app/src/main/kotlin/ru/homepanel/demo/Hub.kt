@@ -21,6 +21,7 @@ interface Platform:Actions {
     fun lastHome():String
     fun selectHome(id:String)
     fun promptId(value:String,done:(String)->Unit)
+    fun stationText(title:String,done:(String)->Unit){input(title,"",done)}
     fun pickLevel(choice:LevelChoice,done:(Double)->Unit){
         input(choice.title+" · "+choice.hint,decimal(choice.steps[choice.start])){
             val n=choice.parse(it)
@@ -142,8 +143,8 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
     }
     fun menu(){
         if(simulation){
-            host.menu("Тестовый дом","Все команды выполняются локально. Аккаунт Яндекса не подключён.",listOf("Группы устройств","Выйти из тестового дома")){
-                if(it==0)groupsMenu() else logout()
+            host.menu("Тестовый дом","Все команды выполняются локально. Аккаунт Яндекса не подключён.",listOf("Группы устройств","Выйти из тестового дома","Сценарии Яндекса")){
+                when(it){0->groupsMenu();1->logout();2->scenarioMenu()}
             }
             return
         }
@@ -163,7 +164,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             return
         }
         val mode=if(writable)"Просмотр и управление" else "Только просмотр"
-        val options=mutableListOf("Обновить список и состояния","Выбрать дом",if(writable)"Войти только для просмотра" else "Разрешить управление","Отключить и вернуться в деморежим","Диагностика сети")
+        val options=mutableListOf("Обновить список и состояния","Выбрать дом",if(writable)"Войти только для просмотра" else "Разрешить управление","Отключить и вернуться в деморежим","Диагностика сети","Сценарии Яндекса")
         host.menu("Яндекс · "+title,mode+"\n"+status+"\nОбновление на открытой панели",options){
             when(it){
                 0->refresh(true)
@@ -171,6 +172,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 2->begin(!writable)
                 3->host.confirm("Удалить токен с панели? Расстановка сохранится. Полностью отозвать доступ можно в Яндекс ID."){logout()}
                 4->diagnostics()
+                5->scenarioMenu()
             }
         }
     }
@@ -286,7 +288,8 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         data.clear()
         for(d in h.devices) {
             val cached=prev[d.id]
-            data[d.id]=if(cached==null)d else cached.copy(name=d.name,room=d.room)
+            data[d.id]=if(cached==null || cached.type!=d.type || cached.remote!=d.remote)d
+                else cached.copy(name=d.name,room=d.room)
         }
         if(!same || layout!=panel.plan){
             panel.display(layout){host.storePlan(h.id,it)}
@@ -506,6 +509,11 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 if(d.dimmer==null)append("\nЯркость недоступна.")
                 if(d.tone.whites==null && !d.tone.colored)append("\nНастройка цвета не передана устройством.")
             }
+            if(d.hasRemote){
+                if(d.remote.keys.isEmpty())append("\nЯндекс не передал кнопки пульта.")
+                if(d.isStation && StationAction.COMMAND !in d.remote.speech)
+                    append("\nДля команд Алисе используйте сценарий с действием на Станции.")
+            }
             if(!writable)append("\nТолько просмотр")
         }
         card(localName(d),text,listOf(d),null)
@@ -544,6 +552,15 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             request(ids,group,null)
         }
         val enabled=s.write && !pending && traffic.cooldown==0L && items.isNotEmpty() && !checking(items) && items.all{it.fresh(now()) && it.online==true}
+        if(group==null && d.hasRemote){
+            if(enabled && d.remote.keys.isNotEmpty())option("Пульт"){
+                host.menu(name,"Выберите кнопку",d.remote.keys.map{it.label}){i->
+                    if(valid())pressRemote(d.id,d.remote.keys[i])
+                }
+            }
+            if(enabled)for(action in d.remote.speech)option(action.title){stationCommand(d.id,action)}
+            option("Сценарии Яндекса"){scenarioMenu()}
+        }
         if(enabled && group==null && d.canPower && d.power!=null && d.kind in listOf(Kind.LIGHT,Kind.SOCKET,Kind.KETTLE)){
             val goal=d.power!=true
             if(!goal || !d.heatBlocked){
@@ -625,6 +642,81 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
             }
         }
         host.menu(name,body,options){i->if(valid())run.getOrNull(i)?.invoke()}
+    }
+
+    // Buttons and scenarios are one-shot operations. Never replay a press or
+    // infer that the appliance reacted just because the IR hub accepted it.
+    private fun sendOnce(s:Session,home:String,ready:()->Boolean,send:()->Unit){
+        if(closed || !panel.live || (!active && !simulation) || s!==session || home!=activeHome)return
+        if(!s.write){host.notice("Разрешён только просмотр");return}
+        if(s.expired(now())){host.notice("Войдите в Яндекс заново");return}
+        if(coolingDown){host.notice("Пауза Яндекса. Повторите позже");return}
+        if(pending){host.notice("Дождитесь ответа на команду");return}
+        if(simulation)syncPractice()
+        if(!ready()){host.notice("Данные изменились. Обновите список устройств");return}
+        if(simulation){host.notice("Тестовый дом · команда принята без сети");return}
+        cancelWork();pending=true
+        status="Отправляю команду…";paint()
+        task({
+            if(!active || closed)throw Problem("Отправка отменена")
+            send()
+        },{
+            pending=false;status="Яндекс принял команду"
+            if(active)host.notice(status)
+            paint();schedule(500)
+        },{failed(it,active)})
+    }
+
+    fun pressRemote(id:String,key:RemoteKey){
+        val s=session?:return
+        val d=data[id]?:return
+        if(!d.hasRemote || key !in d.remote.keys)return
+        fun press(){
+            val fresh=data[id]?:return
+            sendOnce(s,d.home,{key in fresh.remote.keys && fresh.type==d.type &&
+                radialAllowed(listOf(id))},{api.press(s,fresh,key)})
+        }
+        if(key.confirm)host.confirm("«"+key.label+"» на устройстве «"+localName(d)+"»?",::press)
+        else press()
+    }
+
+    fun stationCommand(id:String,action:StationAction){
+        val s=session?:return
+        val d=data[id]?:return
+        if(!d.isStation || action !in d.remote.speech || !radialAllowed(listOf(id)))return
+        host.stationText(action.title+" · "+localName(d)){raw->
+            val text=raw.trim()
+            try{action.action(text)}catch(e:Problem){host.notice(e.reason);return@stationText}
+            host.confirm(action.title+" · "+localName(d)+"\n«"+text+"»\nОтправить?"){
+                val fresh=data[id]?:return@confirm
+                sendOnce(s,d.home,{fresh.isStation && action in fresh.remote.speech &&
+                    radialAllowed(listOf(id))},{api.station(s,fresh,action,text)})
+            }
+        }
+    }
+
+    fun scenarioMenu(){
+        val s=session?:return
+        val home=current?:return
+        val list=home.scenarios
+        val hint=buildString{
+            if(!s.write)append("Только просмотр. Для запуска разрешите управление.\n")
+            if(list.isEmpty())append("Нет активных сценариев. ")
+            append("Сценарии аккаунта. Устройства и действия заданы в «Доме с Алисой». "+
+                "Для команды выберите там Станцию и задайте фразу, затем обновите список в HomePanel.")
+        }
+        host.menu("Сценарии Яндекса",hint,list.map{it.name}){i->
+            val item=list.getOrNull(i)?:return@menu
+            if(session!==s || activeHome!=home.id || closed)return@menu
+            if(!s.write){host.notice("Разрешён только просмотр");return@menu}
+            if(list.count{it.name==item.name}>1){
+                host.notice("У сценариев одинаковые имена. Переименуйте их в «Доме с Алисой»");return@menu
+            }
+            host.confirm("Запустить «"+item.name+"»?\nБудут выполнены все действия сценария на указанных в Яндексе устройствах."){
+                sendOnce(s,home.id,{current?.scenarios?.singleOrNull{it.name==item.name}==item},
+                    {api.runScenario(s,home,item)})
+            }
+        }
     }
     // The map and the detail card share dispatch and validation. A radial
     // action already has its confirmation on the map, so callbacks stay inline.
