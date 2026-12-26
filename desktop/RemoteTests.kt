@@ -68,6 +68,10 @@ private class RemoteApi:Wire{
 }
 
 fun remoteTests(folder:File,verify:(String,Boolean)->Unit){
+    val draft=stationDraftUri("Включи рок &domain=wrong + 2")
+    verify("draft has a fixed destination and one encoded text parameter",
+        draft.startsWith("tg://resolve?domain=alice_speaker_bot&text=") && draft.count{it=='&'}==1 &&
+        java.net.URLDecoder.decode(draft.substringAfter("&text="),"UTF-8")=="Включи рок &domain=wrong + 2")
     val wire=RemoteApi()
     val api=Yandex(wire)
     val write=Session("test",true,0)
@@ -153,6 +157,8 @@ private fun remoteUi(folder:File,verify:(String,Boolean)->Unit){
         verify("station confirms text on the selected speaker",host.inputValue in host.confirmation && "Станция" in host.confirmation)
         host.choices.add(0);press("scenarios")
         verify("scenario opens a separate confirmation","Праздничная музыка" in host.confirmation)
+        hub.stationDraft()
+        verify("test home never opens Telegram",host.draft==null)
     }finally{hub.close()}
 
     val liveHost=TestPlatform().apply{access=Session("test",true,0)}
@@ -164,7 +170,12 @@ private fun remoteUi(folder:File,verify:(String,Boolean)->Unit){
         liveHost.waitFor{live.data.size==3 && !live.syncing}
         liveHost.approve=false;liveHost.choices.add(0);live.scenarioMenu()
         live.stationCommand("speaker",StationAction.COMMAND)
-        verify("cancel prevents both scenario and text requests",wire.posts.isEmpty())
+        live.stationDraft()
+        verify("cancel prevents both scenario and text requests",wire.posts.isEmpty() && liveHost.draft==null)
+        liveHost.approve=true;liveHost.inputValue="Включи джаз"
+        live.stationDraft()
+        verify("Telegram draft only after confirmation, without an API command",
+            liveHost.draft=="Включи джаз" && wire.posts.isEmpty() && "@alice_speaker_bot" in liveHost.confirmation)
         liveHost.approve=true;liveHost.choices.add(0);live.scenarioMenu()
         liveHost.waitFor{live.status=="Яндекс принял команду"}
         verify("account shortcut executes a scenario once",wire.posts.size==1)

@@ -22,6 +22,7 @@ interface Platform:Actions {
     fun selectHome(id:String)
     fun promptId(value:String,done:(String)->Unit)
     fun stationText(title:String,done:(String)->Unit){input(title,"",done)}
+    fun openStationDraft(text:String):Boolean=false
     fun pickLevel(choice:LevelChoice,done:(Double)->Unit){
         input(choice.title+" · "+choice.hint,decimal(choice.steps[choice.start])){
             val n=choice.parse(it)
@@ -165,6 +166,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
         }
         val mode=if(writable)"Просмотр и управление" else "Только просмотр"
         val options=mutableListOf("Обновить список и состояния","Выбрать дом",if(writable)"Войти только для просмотра" else "Разрешить управление","Отключить и вернуться в деморежим","Диагностика сети","Сценарии Яндекса")
+        if(writable)options+="Команда Станции через Telegram"
         host.menu("Яндекс · "+title,mode+"\n"+status+"\nОбновление на открытой панели",options){
             when(it){
                 0->refresh(true)
@@ -173,6 +175,7 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 3->host.confirm("Удалить токен с панели? Расстановка сохранится. Полностью отозвать доступ можно в Яндекс ID."){logout()}
                 4->diagnostics()
                 5->scenarioMenu()
+                6->stationDraft()
             }
         }
     }
@@ -559,6 +562,8 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 }
             }
             if(enabled)for(action in d.remote.speech)option(action.title){stationCommand(d.id,action)}
+            if(d.isStation && s.write && !simulation && StationAction.COMMAND !in d.remote.speech)
+                option("Команда через Telegram"){stationDraft()}
             option("Сценарии Яндекса"){scenarioMenu()}
         }
         if(enabled && group==null && d.canPower && d.power!=null && d.kind in listOf(Kind.LIGHT,Kind.SOCKET,Kind.KETTLE)){
@@ -691,6 +696,23 @@ class Hub(private val panel:Panel,private val host:Platform,api:Yandex=Yandex())
                 val fresh=data[id]?:return@confirm
                 sendOnce(s,d.home,{fresh.isStation && action in fresh.remote.speech &&
                     radialAllowed(listOf(id))},{api.station(s,fresh,action,text)})
+            }
+        }
+    }
+
+    fun stationDraft(){
+        val s=session?:return
+        val home=activeHome
+        fun valid()=active && !closed && !simulation && s===session && s.write && !s.expired(now()) && activeHome==home
+        if(!valid())return
+        host.stationText("Команда Станции через Telegram"){raw->
+            if(!valid())return@stationText
+            val phrase=raw.trim()
+            try{stationDraftUri(phrase)}catch(e:Problem){host.notice(e.reason);return@stationText}
+            host.confirm("Открыть черновик в Telegram для @alice_speaker_bot?\n«"+phrase+
+                "»\nВыберите Станцию в боте и отправьте сообщение сами. Открытие Telegram остановит эффект освещения."){
+                if(valid() && !host.openStationDraft(phrase))
+                    host.notice("Telegram недоступен. Используйте «Сценарии Яндекса».")
             }
         }
     }

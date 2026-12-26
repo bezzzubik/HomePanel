@@ -295,6 +295,13 @@ class MainActivity: Activity(), Platform {
         }
     }
     override fun notice(message:String){Toast.makeText(this,message,Toast.LENGTH_SHORT).show()}
+    override fun openStationDraft(text:String):Boolean{
+        val uri=Uri.parse(stationDraftUri(text))
+        // Never put a private command in a web URL or pass it to other handlers.
+        return listOf("org.telegram.messenger","org.telegram.messenger.web").any{app->
+            runCatching{startActivity(Intent(Intent.ACTION_VIEW,uri).setPackage(app))}.isSuccess
+        }
+    }
     override fun stationText(title:String,done:(String)->Unit){
         val field=EditText(this).apply{
             isSaveEnabled=false

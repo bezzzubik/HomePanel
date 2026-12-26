@@ -77,6 +77,8 @@ class TestPlatform:Platform {
     var message=""
     var approve=true
     var confirmation=""
+    var draft:String?=null
+    override fun openStationDraft(text:String):Boolean{draft=text;return true}
     var options=emptyList<String>()
     var inputValue="Кабинет"
     override fun ui(task:()->Unit){queue.add(task)}

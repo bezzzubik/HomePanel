@@ -2,6 +2,7 @@ package ru.homepanel.demo
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonPrimitive
+import java.net.URLEncoder
 
 private const val BUTTON="devices.capabilities.custom.button"
 private const val TOGGLE="devices.capabilities.toggle"
@@ -23,14 +24,24 @@ data class RemoteKey(val label:String,val type:String,val instance:String,val va
     }
 }
 
+private fun checkPhrase(text:String){
+    if(text.isBlank() || text.length>250 || text!=text.trim() ||
+        text.any{it.isISOControl() || it in '\u202A'..'\u202E' || it in '\u2066'..'\u2069'})
+        throw Problem("Введите от 1 до 250 символов без переносов строк")
+}
+
+// Draft only. No account data or device ID is shared with the external app.
+fun stationDraftUri(text:String):String{
+    checkPhrase(text)
+    return "tg://resolve?domain=alice_speaker_bot&text="+URLEncoder.encode(text,"UTF-8").replace("+","%20")
+}
+
 enum class StationAction(val title:String,val type:String,val instance:String){
     COMMAND("Команда Алисе",SERVER_ACTION,"text_action"),
     SPEAK("Прочитать вслух",QUASAR,"tts");
 
     fun action(text:String):JsonObject{
-        if(text.isBlank() || text.length>250 || text!=text.trim() ||
-            text.any{it.isISOControl() || it in '\u202A'..'\u202E' || it in '\u2066'..'\u2069'})
-            throw Problem("Введите от 1 до 250 символов без переносов строк")
+        checkPhrase(text)
         return JsonObject().apply{
             addProperty("type",type)
             add("state",JsonObject().apply{

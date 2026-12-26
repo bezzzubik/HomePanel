@@ -283,6 +283,8 @@ class Radial(private val panel:Panel) {
                 petals+=Petal("station:"+action.name,if(action==StationAction.COMMAND)"Команда" else "Озвучить",
                     "speaker",MINT,TEAL){hub?.stationCommand(d.id,action)}
             }
+            if(d.isStation && hub?.writable==true && hub?.simulation==false && StationAction.COMMAND !in d.remote.speech)
+                petals+=Petal("draft","Telegram","speaker",ICE,BLUE){hub?.stationDraft()}
             petals+=Petal("scenarios","Сценарии","devices",PEACH,COPPER){hub?.scenarioMenu()}
         }
         val on=if(forGroup)lamps.any{it.power==true} else d.power==true
